@@ -554,6 +554,147 @@ app.get('/api/universal/logs/:service', async (req, res) => {
   }
 });
 
+// ==========================================
+// GEMINI WEB2API (COOKIE PROXY VPS) ROUTES
+// ==========================================
+
+// Ping / Health Check to VPS Gemini Web2API
+app.post('/api/gemini-web2api/ping', async (req, res) => {
+  const { url, apiKey } = req.body || {};
+  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
+  const cleanBase = targetUrl.replace(/\/v1\/?$/, '');
+  
+  const startTime = Date.now();
+  try {
+    const headers = {};
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+
+    // Try root health check first
+    let response;
+    try {
+      response = await fetch(`${cleanBase}/`, {
+        method: 'GET',
+        headers: headers,
+        signal: AbortSignal.timeout(6000)
+      });
+    } catch (e) {
+      // Fallback to /v1/models if root returns 404 or fails
+      response = await fetch(`${cleanBase}/v1/models`, {
+        method: 'GET',
+        headers: headers,
+        signal: AbortSignal.timeout(6000)
+      });
+    }
+
+    const elapsed = Date.now() - startTime;
+    if (response.ok) {
+      let data = {};
+      try { data = await response.json(); } catch (_) {}
+      res.json({
+        success: true,
+        latency: elapsed,
+        version: data.version || 'Online',
+        models: data.models || (data.data ? data.data.map(m => m.id) : [])
+      });
+    } else {
+      const errText = await response.text().catch(() => '');
+      res.json({
+        success: false,
+        latency: elapsed,
+        error: `HTTP ${response.status}: ${errText.slice(0, 150) || response.statusText}`
+      });
+    }
+  } catch (err) {
+    res.json({
+      success: false,
+      latency: null,
+      error: `Koneksi gagal: ${err.message}`
+    });
+  }
+});
+
+// Fetch Available Models from VPS Gemini Web2API
+app.post('/api/gemini-web2api/models', async (req, res) => {
+  const { url, apiKey } = req.body || {};
+  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
+  if (!targetUrl.endsWith('/v1')) {
+    targetUrl = targetUrl + '/v1';
+  }
+
+  try {
+    const headers = {};
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+
+    const response = await fetch(`${targetUrl}/models`, {
+      method: 'GET',
+      headers: headers,
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      let modelList = [];
+      if (Array.isArray(data.data)) {
+        modelList = data.data.map(m => (typeof m === 'string' ? m : m.id));
+      } else if (Array.isArray(data.models)) {
+        modelList = data.models.map(m => (typeof m === 'string' ? m : m.id));
+      }
+      res.json({ success: true, models: modelList });
+    } else {
+      const errText = await response.text().catch(() => '');
+      res.status(response.status).json({ success: false, error: `HTTP ${response.status}: ${errText.slice(0, 200)}` });
+    }
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Test Quick Health Prompt on VPS
+app.post('/api/gemini-web2api/test', async (req, res) => {
+  const { url, apiKey, model } = req.body || {};
+  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
+  let endpoint = targetUrl;
+  if (endpoint.endsWith('/chat/completions')) {
+    // already complete
+  } else if (endpoint.endsWith('/v1')) {
+    endpoint = `${endpoint}/chat/completions`;
+  } else {
+    endpoint = `${endpoint}/v1/chat/completions`;
+  }
+
+  const selectedModel = model || 'gemini-3.8-flash';
+  const startTime = Date.now();
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({
+        model: selectedModel,
+        messages: [{ role: 'user', content: 'Say "Gemini Web2API Connected!" in 5 words.' }],
+        max_tokens: 30
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+
+    const elapsed = Math.round((Date.now() - startTime) / 10) / 100;
+    if (response.ok) {
+      const data = await response.json();
+      const content = data.choices?.[0]?.message?.content || JSON.stringify(data);
+      res.json({ success: true, response: content.trim(), time: elapsed });
+    } else {
+      const errText = await response.text().catch(() => '');
+      res.json({ success: false, response: `HTTP ${response.status}: ${errText.slice(0, 200)}`, time: elapsed });
+    }
+  } catch (err) {
+    const elapsed = Math.round((Date.now() - startTime) / 10) / 100;
+    res.json({ success: false, response: `Gagal: ${err.message}`, time: elapsed });
+  }
+});
+
 // Test Gemini / Vertex AI connection
 app.post('/api/gemini/test', async (req, res) => {
   const { apiSettings } = req.body || {};
@@ -969,7 +1110,10 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     };
 
     let childProcess;
-    if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
+    if (apiSettings && (apiSettings.aiEngine === 'gemini_cookie' || apiSettings.aiEngine === 'gemini_web2api')) {
+      const geminiCookieScript = path.join(__dirname, 'gemini_cookie_proxy.js');
+      childProcess = spawn('node', [geminiCookieScript]);
+    } else if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
       const universalScript = path.join(__dirname, 'universal_proxy.js');
       childProcess = spawn('node', [universalScript]);
     } else if (apiSettings && apiSettings.aiEngine === '9router') {
@@ -1294,7 +1438,10 @@ ATURAN MUTLAK:
     };
 
     let childProcess;
-    if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
+    if (apiSettings && (apiSettings.aiEngine === 'gemini_cookie' || apiSettings.aiEngine === 'gemini_web2api')) {
+      const geminiCookieScript = path.join(__dirname, 'gemini_cookie_proxy.js');
+      childProcess = spawn('node', [geminiCookieScript]);
+    } else if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
       const universalScript = path.join(__dirname, 'universal_proxy.js');
       childProcess = spawn('node', [universalScript]);
     } else if (apiSettings && apiSettings.aiEngine === '9router') {

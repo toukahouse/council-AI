@@ -199,12 +199,17 @@ async function main() {
     }
 
   try {
+    const headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'text/event-stream'
+    };
+    if (apiSettings?.universalApiKey) {
+      headers['Authorization'] = `Bearer ${apiSettings.universalApiKey.trim()}`;
+    }
+
     const response = await fetch(endpointUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'text/event-stream'
-      },
+      headers: headers,
       body: JSON.stringify(requestBody)
     });
 

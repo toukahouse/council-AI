@@ -129,6 +129,17 @@ const DEFAULT_NINEROUTER_COMBOS = [
   'deepseek-r1'
 ];
 
+const DEFAULT_GEMINI_WEB2API_MODELS = [
+  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', badge: '🔥 Generasi Terkini', icon: '⚡', desc: 'Model tercepat dan paling baru Google Gemini dengan penalaran adaptif' },
+  { id: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash', badge: '🌟 Rekomendasi GA', icon: '💎', desc: 'Sangat responsif, cerdas, dan stabil untuk interaksi roleplay' },
+  { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', badge: '👑 Flagship Reasoning', icon: '🔮', desc: 'Penalaran tingkat tinggi untuk alur logika dan narasi mendalam' },
+  { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', badge: '⚡ Ringan & Efisien', icon: '✨', desc: 'Latensi ultra rendah dengan performa optimal' },
+  { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', badge: '🎯 Pro Mode', icon: '👑', desc: 'Model flagship generasi 2.5 untuk skenario rumit' },
+  { id: 'gemini-3.6-flash-thinking', name: 'Gemini 3.6 Flash Thinking', badge: '🧠 Deep Thinking', icon: '💡', desc: 'Dukungan penalaran mendalam (Chain-of-Thought)' },
+  { id: 'gemini-3.1-pro-thinking', name: 'Gemini 3.1 Pro Thinking', badge: '🏰 Pro Reasoning', icon: '🧩', desc: 'Pemikiran mendalam tingkat tinggi untuk analisis kompleks' },
+  { id: 'gemini-auto', name: 'Gemini Auto', badge: '🤖 Auto Route', icon: '⚙️', desc: 'Pemilihan otomatis oleh sistem reverse proxy' }
+];
+
 export default function ApiSettingsModal({ isOpen, onClose }) {
   const [activePage, setActivePage] = useState('ai');
   const [apiKey, setApiKey] = useState('');
@@ -178,6 +189,20 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
   const [ninerouterModel, setNinerouterModel] = useState('gemini-3-pro-plus');
   const [ninerouterCombos, setNinerouterCombos] = useState(DEFAULT_NINEROUTER_COMBOS);
   const [newComboInput, setNewComboInput] = useState('');
+
+  // Gemini Web2API (Cookie Proxy VPS) Settings
+  const [geminiWeb2ApiUrl, setGeminiWeb2ApiUrl] = useState('http://127.0.0.1:8083/v1');
+  const [geminiWeb2ApiKey, setGeminiWeb2ApiKey] = useState('');
+  const [geminiWeb2ApiModel, setGeminiWeb2ApiModel] = useState('gemini-3.8-flash');
+  const [geminiWeb2ApiCombos, setGeminiWeb2ApiCombos] = useState(DEFAULT_GEMINI_WEB2API_MODELS.map(m => m.id));
+  const [showWeb2ApiKey, setShowWeb2ApiKey] = useState(false);
+  const [isCheckingWeb2Api, setIsCheckingWeb2Api] = useState(false);
+  const [web2ApiPingResult, setWeb2ApiPingResult] = useState(null);
+  const [isLoadingWeb2ApiModels, setIsLoadingWeb2ApiModels] = useState(false);
+  const [isTestingWeb2ApiHealth, setIsTestingWeb2ApiHealth] = useState(false);
+  const [web2ApiTestFeedback, setWeb2ApiTestFeedback] = useState(null);
+  const [customWeb2ApiModel, setCustomWeb2ApiModel] = useState('');
+  const [universalApiKey, setUniversalApiKey] = useState('');
 
   // Official Gemini / Vertex AI Settings
   const [geminiProvider, setGeminiProvider] = useState('studio'); // 'studio' | 'vertex'
@@ -260,6 +285,15 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
         if (parsed.vertexLocation !== undefined) setVertexLocation(parsed.vertexLocation);
         if (parsed.vertexServiceTier !== undefined) setVertexServiceTier(parsed.vertexServiceTier);
         if (parsed.vertexCredentials !== undefined) setVertexCredentials(parsed.vertexCredentials);
+
+        // Gemini Web2API settings
+        if (parsed.geminiWeb2ApiUrl !== undefined) setGeminiWeb2ApiUrl(parsed.geminiWeb2ApiUrl);
+        if (parsed.geminiWeb2ApiKey !== undefined) setGeminiWeb2ApiKey(parsed.geminiWeb2ApiKey);
+        if (parsed.geminiWeb2ApiModel !== undefined) setGeminiWeb2ApiModel(parsed.geminiWeb2ApiModel);
+        if (parsed.geminiWeb2ApiCombos && Array.isArray(parsed.geminiWeb2ApiCombos)) {
+          setGeminiWeb2ApiCombos(parsed.geminiWeb2ApiCombos);
+        }
+        if (parsed.universalApiKey !== undefined) setUniversalApiKey(parsed.universalApiKey);
       }
     } catch (e) {
       console.error("Error loading settings", e);
@@ -473,6 +507,96 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
     }
   };
 
+  // ==========================================
+  // GEMINI WEB2API (COOKIE PROXY) HANDLERS
+  // ==========================================
+  const handlePingWeb2Api = async () => {
+    setIsCheckingWeb2Api(true);
+    setWeb2ApiPingResult(null);
+    try {
+      const res = await fetch('/api/gemini-web2api/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: geminiWeb2ApiUrl, apiKey: geminiWeb2ApiKey })
+      });
+      const data = await res.json();
+      setWeb2ApiPingResult(data);
+      if (data.models && Array.isArray(data.models) && data.models.length > 0) {
+        setGeminiWeb2ApiCombos(prev => Array.from(new Set([...prev, ...data.models])));
+      }
+    } catch (e) {
+      setWeb2ApiPingResult({ success: false, latency: null, error: `Koneksi gagal: ${e.message}` });
+    } finally {
+      setIsCheckingWeb2Api(false);
+    }
+  };
+
+  const handleFetchWeb2ApiModels = async () => {
+    setIsLoadingWeb2ApiModels(true);
+    try {
+      const res = await fetch('/api/gemini-web2api/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: geminiWeb2ApiUrl, apiKey: geminiWeb2ApiKey })
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.models) && data.models.length > 0) {
+        setGeminiWeb2ApiCombos(Array.from(new Set([...data.models, ...geminiWeb2ApiCombos])));
+        if (!geminiWeb2ApiCombos.includes(geminiWeb2ApiModel)) {
+          setGeminiWeb2ApiModel(data.models[0]);
+        }
+      } else {
+        alert(`Gagal mengambil model: ${data.error || 'Daftar model kosong dari server'}`);
+      }
+    } catch (e) {
+      alert(`Gagal mengambil model dari VPS: ${e.message}`);
+    } finally {
+      setIsLoadingWeb2ApiModels(false);
+    }
+  };
+
+  const handleTestWeb2ApiHealth = async () => {
+    setIsTestingWeb2ApiHealth(true);
+    setWeb2ApiTestFeedback(null);
+    try {
+      const res = await fetch('/api/gemini-web2api/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: geminiWeb2ApiUrl,
+          apiKey: geminiWeb2ApiKey,
+          model: geminiWeb2ApiModel
+        })
+      });
+      const data = await res.json();
+      setWeb2ApiTestFeedback(data);
+    } catch (e) {
+      setWeb2ApiTestFeedback({ success: false, response: `Gagal: ${e.message}` });
+    } finally {
+      setIsTestingWeb2ApiHealth(false);
+    }
+  };
+
+  const handleOpenVpsAdmin = () => {
+    try {
+      const cleanUrl = (geminiWeb2ApiUrl || 'http://127.0.0.1:8083').trim().replace(/\/v1\/?$/, '');
+      const adminUrl = cleanUrl + '/admin';
+      window.open(adminUrl, '_blank');
+    } catch (e) {
+      window.open(geminiWeb2ApiUrl, '_blank');
+    }
+  };
+
+  const handleApplyCustomWeb2ApiModel = () => {
+    const trimmed = customWeb2ApiModel.trim();
+    if (!trimmed) return;
+    if (!geminiWeb2ApiCombos.includes(trimmed)) {
+      setGeminiWeb2ApiCombos(prev => [trimmed, ...prev]);
+    }
+    setGeminiWeb2ApiModel(trimmed);
+    setCustomWeb2ApiModel('');
+  };
+
   const handleSave = () => {
     const settings = {
       apiKey,
@@ -493,10 +617,15 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
       vertexCredentials,
       universalModel,
       universalProxyUrl,
+      universalApiKey,
       ninerouterUrl,
       ninerouterApiKey,
       ninerouterModel,
-      ninerouterCombos
+      ninerouterCombos,
+      geminiWeb2ApiUrl,
+      geminiWeb2ApiKey,
+      geminiWeb2ApiModel,
+      geminiWeb2ApiCombos
     };
     localStorage.setItem('apiSettings', JSON.stringify(settings));
     onClose();
@@ -600,6 +729,23 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                     <span>Pilih Provider AI Engine</span>
                   </div>
                   <div className="api-engine-selector-grid">
+                    {/* Gemini Cookie Proxy (Web2API VPS) Card */}
+                    <div
+                      className={`api-engine-card ${aiEngine === 'gemini_cookie' || aiEngine === 'gemini_web2api' ? 'api-engine-card--active' : ''}`}
+                      onClick={() => setAiEngine('gemini_cookie')}
+                    >
+                      <div className="api-engine-card__header">
+                        <span className="api-engine-card__icon">🍪</span>
+                        <span className="api-engine-card__tag api-engine-card__tag--hot">VPS Cookie</span>
+                      </div>
+                      <div className="api-engine-card__name">Gemini Cookie Proxy</div>
+                      <div className="api-engine-card__desc">Reverse Proxy Gemini via Cookie Pool VPS</div>
+                      <div className="api-engine-card__indicator">
+                        <span className={`api-radio-dot ${aiEngine === 'gemini_cookie' || aiEngine === 'gemini_web2api' ? 'api-radio-dot--active' : ''}`} />
+                        <span>{aiEngine === 'gemini_cookie' || aiEngine === 'gemini_web2api' ? 'Sedang Aktif' : 'Gunakan'}</span>
+                      </div>
+                    </div>
+
                     {/* 9Router Card */}
                     <div
                       className={`api-engine-card ${aiEngine === '9router' ? 'api-engine-card--active' : ''}`}
@@ -793,6 +939,225 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                           </div>
                         )}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* GEMINI WEB2API (COOKIE PROXY VPS) DETAIL SECTION */}
+                {(aiEngine === 'gemini_cookie' || aiEngine === 'gemini_web2api') && (
+                  <div className="api-subengine-panel">
+                    {/* Live Status Banner */}
+                    <div className={`web2api-status-banner ${web2ApiPingResult ? (web2ApiPingResult.success ? 'web2api-status-banner--online' : 'web2api-status-banner--offline') : ''}`}>
+                      <div className="web2api-status-left">
+                        <span className={`web2api-dot ${isCheckingWeb2Api ? 'web2api-dot--checking' : (web2ApiPingResult?.success ? 'web2api-dot--online' : (web2ApiPingResult ? 'web2api-dot--offline' : ''))}`} />
+                        <div className="web2api-status-info">
+                          <span className="web2api-status-title">
+                            {isCheckingWeb2Api
+                              ? 'Menghubungkan ke VPS...'
+                              : (web2ApiPingResult?.success ? `Online (v${web2ApiPingResult.version || '1.0'})` : (web2ApiPingResult ? 'Gagal Terhubung' : 'Siap Menghubungkan'))}
+                          </span>
+                          <span className="web2api-status-meta">
+                            Endpoint: <code>{geminiWeb2ApiUrl || 'http://127.0.0.1:8083/v1'}</code>
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="web2api-status-right">
+                        {web2ApiPingResult?.latency && (
+                          <span className="web2api-latency-badge">
+                            ⚡ {web2ApiPingResult.latency} ms
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="web2api-btn-sm web2api-btn-primary"
+                          onClick={handlePingWeb2Api}
+                          disabled={isCheckingWeb2Api}
+                        >
+                          {isCheckingWeb2Api ? '⏳ Memeriksa...' : '🔄 Cek Koneksi'}
+                        </button>
+                        <button
+                          type="button"
+                          className="web2api-btn-sm web2api-btn-outline"
+                          onClick={handleOpenVpsAdmin}
+                          title="Buka halaman Admin / Cookie Pool di browser"
+                        >
+                          🚀 Buka Dashboard VPS
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Box 1: Koneksi Endpoint & Auth */}
+                    <div className="api-section-card">
+                      <div className="api-section-card__header">
+                        <div className="api-section-card__title">
+                          <span>🍪</span> Konfigurasi Gemini Web2API (VPS)
+                        </div>
+                        <span className="api-section-card__badge">OpenAI-Compatible</span>
+                      </div>
+
+                      <div className="api-form-grid">
+                        <div className="api-form-field">
+                          <label className="api-form-label">
+                            <span className="api-label-icon">🔗</span> URL Endpoint VPS
+                          </label>
+                          <input
+                            type="text"
+                            className="api-modal__input"
+                            placeholder="http://<ip-vps>:8083/v1 atau https://<domain>/v1"
+                            value={geminiWeb2ApiUrl}
+                            onChange={(e) => setGeminiWeb2ApiUrl(e.target.value)}
+                          />
+                          <span className="api-input-hint">
+                            Alamat host & port backend <code>gemini-web2api-go</code> di VPS Anda (harus berakhiran <code>/v1</code>).
+                          </span>
+                        </div>
+
+                        <div className="api-form-field">
+                          <label className="api-form-label">
+                            <span className="api-label-icon">🔑</span> API Key (Bearer)
+                          </label>
+                          <div className="web2api-input-with-action">
+                            <input
+                              type={showWeb2ApiKey ? 'text' : 'password'}
+                              className="api-modal__input"
+                              placeholder="sk-gemini-... (dari menu Settings di dashboard VPS)"
+                              value={geminiWeb2ApiKey}
+                              onChange={(e) => setGeminiWeb2ApiKey(e.target.value)}
+                              autoComplete="off"
+                            />
+                            <button
+                              type="button"
+                              className="web2api-eye-toggle"
+                              onClick={() => setShowWeb2ApiKey(!showWeb2ApiKey)}
+                              title={showWeb2ApiKey ? 'Sembunyikan' : 'Tampilkan'}
+                            >
+                              {showWeb2ApiKey ? '🔒' : '👁️'}
+                            </button>
+                          </div>
+                          <span className="api-input-hint">
+                            Diambil dari Dashboard Admin VPS &gt; <strong>Settings</strong> &gt; <strong>API Key</strong>.
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Box 2: Model Selection & Fetch */}
+                    <div className="api-section-card">
+                      <div className="api-section-card__header">
+                        <div className="api-section-card__title">
+                          <span>🤖</span> Pilihan Model Gemini (Cookie Pool)
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          {geminiWeb2ApiModel && (
+                            <span className="api-active-model-pill">
+                              <span className="api-pulse-dot" />
+                              Aktif: <strong>{geminiWeb2ApiModel}</strong>
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="web2api-btn-sm web2api-btn-outline"
+                            onClick={handleFetchWeb2ApiModels}
+                            disabled={isLoadingWeb2ApiModels}
+                            title="Tarik daftar model yang didukung dari VPS"
+                          >
+                            {isLoadingWeb2ApiModels ? '⏳ Memuat...' : '🔄 Muat Ulang dari VPS'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Active Model Display Bar */}
+                      <div className="api-form-field">
+                        <label className="api-form-label">Model yang Sedang Digunakan</label>
+                        <div className="api-model-active-bar">
+                          <span className="api-model-active-icon">⚡</span>
+                          <input
+                            type="text"
+                            className="api-modal__input api-model-input-highlight"
+                            placeholder="Pilih dari kartu di bawah atau ketik manual..."
+                            value={geminiWeb2ApiModel}
+                            onChange={(e) => setGeminiWeb2ApiModel(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Preset Models Grid */}
+                      <div className="web2api-models-grid">
+                        {DEFAULT_GEMINI_WEB2API_MODELS.map((m) => {
+                          const isSelected = geminiWeb2ApiModel === m.id;
+                          return (
+                            <div
+                              key={m.id}
+                              className={`web2api-model-card ${isSelected ? 'web2api-model-card--active' : ''}`}
+                              onClick={() => setGeminiWeb2ApiModel(m.id)}
+                            >
+                              <div className="web2api-model-card__header">
+                                <span className="web2api-model-card__title">
+                                  <span>{m.icon}</span> {m.name}
+                                </span>
+                                <span className="web2api-model-card__badge">{m.badge}</span>
+                              </div>
+                              <div className="web2api-model-card__desc">{m.desc}</div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Custom Model Input */}
+                      <div className="api-form-field" style={{ marginTop: '10px' }}>
+                        <label className="api-form-label">Atau Ketik ID Model Lain</label>
+                        <div className="api-input-group">
+                          <input
+                            type="text"
+                            className="api-modal__input api-input-group__input"
+                            placeholder="Contoh: gemini-3.8-flash, gemini-3.6-flash, gemini-auto..."
+                            value={customWeb2ApiModel}
+                            onChange={(e) => setCustomWeb2ApiModel(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleApplyCustomWeb2ApiModel();
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="api-btn-primary api-input-group__btn"
+                            disabled={!customWeb2ApiModel.trim()}
+                            onClick={handleApplyCustomWeb2ApiModel}
+                          >
+                            ＋ Terapkan
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Box 3: Test Health Quick Prompt */}
+                    <div className="api-section-card">
+                      <div className="api-section-card__header">
+                        <div className="api-section-card__title">
+                          <span>⚡</span> Uji Cepat Respon Model ke VPS
+                        </div>
+                        <button
+                          type="button"
+                          className="web2api-btn-sm web2api-btn-primary"
+                          onClick={handleTestWeb2ApiHealth}
+                          disabled={isTestingWeb2ApiHealth}
+                        >
+                          {isTestingWeb2ApiHealth ? '⏳ Menguji Model...' : '🚀 Jalankan Tes Respon'}
+                        </button>
+                      </div>
+
+                      {web2ApiTestFeedback && (
+                        <div className={`universal-alert ${web2ApiTestFeedback.success ? 'universal-alert--success' : 'universal-alert--error'}`} style={{ margin: 0 }}>
+                          <div className="universal-alert__header">
+                            <span>{web2ApiTestFeedback.success ? '✅ Berhasil Mendapat Respon dari VPS' : '❌ Gagal Terhubung ke Model'}</span>
+                            {web2ApiTestFeedback.time && <span className="universal-alert__time">{web2ApiTestFeedback.time}s</span>}
+                          </div>
+                          <p className="universal-alert__text">{web2ApiTestFeedback.response}</p>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1060,6 +1425,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                         <span>Konfigurasi Endpoint Universal Proxy</span>
                       </div>
                       <div className="api-modal__field" style={{ marginTop: '8px' }}>
+                        <label className="api-form-label" style={{ marginBottom: '4px' }}>Endpoint URL</label>
                         <input
                           type="text"
                           className="api-modal__input"
@@ -1070,6 +1436,16 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                         <span className="api-modal__hint">
                           Default: <code>http://127.0.0.1:8083</code> (Universal Control Panel Router).
                         </span>
+                      </div>
+                      <div className="api-modal__field" style={{ marginTop: '10px' }}>
+                        <label className="api-form-label" style={{ marginBottom: '4px' }}>API Key (Opsional untuk Remote Server)</label>
+                        <input
+                          type="password"
+                          className="api-modal__input"
+                          placeholder="Bearer token jika proxy membutuhkan autentikasi"
+                          value={universalApiKey}
+                          onChange={(e) => setUniversalApiKey(e.target.value)}
+                        />
                       </div>
                     </div>
                   </div>
