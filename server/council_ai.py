@@ -8,6 +8,96 @@ from google.genai.types import HarmCategory, HarmBlockThreshold
 # To run this code you need to install the following dependencies:
 # pip install google-genai
 
+def _emit_error(err_msg: str) -> None:
+    """Print structured JSON error to stdout and plain error to stderr."""
+    print(json.dumps({"type": "error", "content": err_msg}), flush=True)
+    print(f"[{err_msg}]", file=sys.stderr)
+
+
+def _create_vertex_client(api_settings: dict):
+    """Initialize Google GenAI client for GCP Vertex AI via API Key or Service Account/ADC."""
+    vertex_service_tier = str(api_settings.get('vertexServiceTier', '')).strip().lower()
+    http_headers = {}
+    if vertex_service_tier == 'flex':
+        http_headers = {
+            "X-Vertex-AI-LLM-Request-Type": "shared",
+            "X-Vertex-AI-LLM-Shared-Request-Type": "flex"
+        }
+
+    http_options = types.HttpOptions(
+        headers=http_headers,
+        timeout=600000  # 10 minutes timeout in milliseconds for Flex queues
+    )
+
+    os.environ["GOOGLE_GENAI_USE_ENTERPRISE"] = "True"
+
+    vertex_auth_mode = str(api_settings.get('vertexAuthMode') or '').strip().lower()
+    vertex_api_key = (api_settings.get('vertexApiKey') or os.environ.get("VERTEX_API_KEY") or '').strip()
+    project_id = api_settings.get('vertexProjectId') or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
+    location = api_settings.get('vertexLocation') or os.environ.get("GOOGLE_CLOUD_REGION") or "us-central1"
+    credentials_data = (api_settings.get('vertexCredentials') or '').strip()
+
+    use_api_key_mode = (
+        vertex_auth_mode == 'apikey'
+        or (not vertex_auth_mode and bool(vertex_api_key) and not project_id and not credentials_data)
+    )
+
+    if use_api_key_mode:
+        if not vertex_api_key:
+            _emit_error("Vertex AI API Key belum diisi. Masukkan API Key dari GCP Console (Gemini Platform / API keys).")
+            return None
+        # Note: google-genai forbids passing project/location/credentials together with api_key.
+        return genai.Client(
+            vertexai=True,
+            api_key=vertex_api_key,
+            http_options=http_options,
+        )
+
+    creds = None
+    if credentials_data:
+        if credentials_data.startswith('{') or credentials_data.endswith('}'):
+            try:
+                from google.oauth2 import service_account
+                info = json.loads(credentials_data)
+                creds = service_account.Credentials.from_service_account_info(
+                    info,
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"]
+                )
+                if not project_id and 'project_id' in info:
+                    project_id = info['project_id']
+            except Exception as e:
+                _emit_error(f"Gagal membaca Service Account JSON: {e}")
+                return None
+        elif os.path.isfile(credentials_data):
+            try:
+                from google.oauth2 import service_account
+                creds = service_account.Credentials.from_service_account_file(
+                    credentials_data,
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"]
+                )
+            except Exception as e:
+                _emit_error(f"Gagal membaca file Service Account '{credentials_data}': {e}")
+                return None
+        else:
+            _emit_error("Format Kredensial Service Account tidak valid. Masukkan teks JSON lengkap atau tentukan path file yang ada di server.")
+            return None
+
+    if not project_id:
+        _emit_error("GCP Project ID belum diisi. Masukkan Project ID GCP Anda di menu pengaturan API, atau pilih mode Vertex API Key.")
+        return None
+
+    client_kwargs = {
+        "vertexai": True,
+        "project": project_id,
+        "location": location,
+        "http_options": http_options,
+    }
+    if creds:
+        client_kwargs["credentials"] = creds
+
+    return genai.Client(**client_kwargs)
+
+
 def main():
     # Read JSON payload from stdin
     input_data = sys.stdin.read()
@@ -86,79 +176,12 @@ def main():
     client = None
 
     if gemini_provider == 'vertex':
-        project_id = api_settings.get('vertexProjectId') or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
-        location = api_settings.get('vertexLocation') or os.environ.get("GOOGLE_CLOUD_REGION") or "us-central1"
-        credentials_data = (api_settings.get('vertexCredentials') or '').strip()
-        creds = None
-
-        if credentials_data:
-            if credentials_data.startswith('{') or credentials_data.endswith('}'):
-                try:
-                    from google.oauth2 import service_account
-                    info = json.loads(credentials_data)
-                    creds = service_account.Credentials.from_service_account_info(
-                        info,
-                        scopes=["https://www.googleapis.com/auth/cloud-platform"]
-                    )
-                    if not project_id and 'project_id' in info:
-                        project_id = info['project_id']
-                except Exception as e:
-                    err_msg = f"Gagal membaca Service Account JSON: {e}"
-                    print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-                    print(f"[{err_msg}]", file=sys.stderr)
-                    return
-            elif os.path.isfile(credentials_data):
-                try:
-                    from google.oauth2 import service_account
-                    creds = service_account.Credentials.from_service_account_file(
-                        credentials_data,
-                        scopes=["https://www.googleapis.com/auth/cloud-platform"]
-                    )
-                except Exception as e:
-                    err_msg = f"Gagal membaca file Service Account '{credentials_data}': {e}"
-                    print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-                    print(f"[{err_msg}]", file=sys.stderr)
-                    return
-            else:
-                err_msg = "Format Kredensial Service Account tidak valid. Masukkan teks JSON lengkap atau tentukan path file yang ada di server."
-                print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-                print(f"[{err_msg}]", file=sys.stderr)
-                return
-
-        if not project_id:
-            err_msg = "GCP Project ID belum diisi. Masukkan Project ID GCP Anda di menu pengaturan API."
-            print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-            print(f"[{err_msg}]", file=sys.stderr)
-            return
-
-        os.environ["GOOGLE_GENAI_USE_ENTERPRISE"] = "True"
-
-        vertex_service_tier = str(api_settings.get('vertexServiceTier', '')).strip().lower()
-        http_headers = {}
-        if vertex_service_tier == 'flex':
-            http_headers = {
-                "X-Vertex-AI-LLM-Request-Type": "shared",
-                "X-Vertex-AI-LLM-Shared-Request-Type": "flex"
-            }
-
-        client_kwargs = {
-            "vertexai": True,
-            "project": project_id,
-            "location": location,
-            "http_options": types.HttpOptions(
-                headers=http_headers,
-                timeout=600000  # 10 minutes timeout in milliseconds for Flex queues
-            )
-        }
-        if creds:
-            client_kwargs["credentials"] = creds
-
         try:
-            client = genai.Client(**client_kwargs)
+            client = _create_vertex_client(api_settings)
         except Exception as e:
-            err_msg = f"Inisialisasi Vertex AI Gagal: {e}"
-            print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-            print(f"[{err_msg}]", file=sys.stderr)
+            _emit_error(f"Inisialisasi Vertex AI Gagal: {e}")
+            return
+        if client is None:
             return
     else:
         api_key = api_settings.get('apiKey')
@@ -168,9 +191,7 @@ def main():
         try:
             client = genai.Client(api_key=api_key)
         except Exception as e:
-            err_msg = f"Inisialisasi Gemini API Studio Gagal: {e}"
-            print(json.dumps({"type": "error", "content": err_msg}), flush=True)
-            print(f"[{err_msg}]", file=sys.stderr)
+            _emit_error(f"Inisialisasi Gemini API Studio Gagal: {e}")
             return
 
     model = api_settings.get('activeModelId', "gemini-3.8-flash")

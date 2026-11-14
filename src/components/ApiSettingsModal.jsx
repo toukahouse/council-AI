@@ -206,6 +206,8 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
 
   // Official Gemini / Vertex AI Settings
   const [geminiProvider, setGeminiProvider] = useState('studio'); // 'studio' | 'vertex'
+  const [vertexAuthMode, setVertexAuthMode] = useState('apikey'); // 'apikey' | 'service_account'
+  const [vertexApiKey, setVertexApiKey] = useState('');
   const [vertexProjectId, setVertexProjectId] = useState('');
   const [vertexLocation, setVertexLocation] = useState('us-central1');
   const [vertexServiceTier, setVertexServiceTier] = useState('flex'); // 'flex' | 'standard'
@@ -281,6 +283,12 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
 
         // Official Gemini / Vertex AI settings
         if (parsed.geminiProvider) setGeminiProvider(parsed.geminiProvider);
+        if (parsed.vertexAuthMode) {
+          setVertexAuthMode(parsed.vertexAuthMode);
+        } else if (parsed.vertexProjectId || parsed.vertexCredentials) {
+          setVertexAuthMode('service_account');
+        }
+        if (parsed.vertexApiKey !== undefined) setVertexApiKey(parsed.vertexApiKey);
         if (parsed.vertexProjectId !== undefined) setVertexProjectId(parsed.vertexProjectId);
         if (parsed.vertexLocation !== undefined) setVertexLocation(parsed.vertexLocation);
         if (parsed.vertexServiceTier !== undefined) setVertexServiceTier(parsed.vertexServiceTier);
@@ -482,6 +490,8 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
           apiSettings: {
             geminiProvider,
             apiKey,
+            vertexAuthMode,
+            vertexApiKey,
             vertexProjectId,
             vertexLocation,
             vertexServiceTier,
@@ -611,6 +621,8 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
       thinkingLevel,
       aiEngine,
       geminiProvider,
+      vertexAuthMode,
+      vertexApiKey,
       vertexProjectId,
       vertexLocation,
       vertexServiceTier,
@@ -1522,44 +1534,105 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                             <span className="api-info-box__icon">💡</span>
                             <div className="api-info-box__content">
                               <strong>Kredit & Saldo Google Cloud:</strong>
-                              <p>Seluruh pemanggilan API Gemini akan otomatis memotong kuota saldo/kredit GCP pada Billing Account proyek Anda. Pastikan <code>Vertex AI API</code> sudah diaktifkan di GCP Console.</p>
+                              <p>Pemanggilan model via Vertex AI akan memotong kuota saldo/kredit GCP pada Billing Account proyek Anda (termasuk kredit Google Developer Program). Pastikan <code>Vertex AI API</code> / <code>Agent Platform API</code> aktif di GCP Console.</p>
                             </div>
                           </div>
 
-                          <div className="api-form-grid">
+                          {/* Sub-Auth Mode: Vertex API Key vs Service Account JSON */}
+                          <div className="api-form-field">
+                            <label className="api-form-label">
+                              <span className="api-label-icon">🔐</span> Metode Autentikasi GCP Vertex AI
+                            </label>
+                            <div className="api-provider-segmented-control">
+                              <button
+                                type="button"
+                                className={`api-segmented-btn ${vertexAuthMode === 'apikey' ? 'api-segmented-btn--active' : ''}`}
+                                onClick={() => {
+                                  setVertexAuthMode('apikey');
+                                  setGeminiTestFeedback(null);
+                                }}
+                              >
+                                <span className="api-segmented-icon">🔑</span>
+                                <span className="api-segmented-text">
+                                  <strong>Vertex API Key (Simpel)</strong>
+                                  <small>Tanpa Project ID & JSON Key</small>
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                className={`api-segmented-btn ${vertexAuthMode === 'service_account' ? 'api-segmented-btn--active' : ''}`}
+                                onClick={() => {
+                                  setVertexAuthMode('service_account');
+                                  setGeminiTestFeedback(null);
+                                }}
+                              >
+                                <span className="api-segmented-icon">📜</span>
+                                <span className="api-segmented-text">
+                                  <strong>Service Account / ADC</strong>
+                                  <small>JSON Key & Pilih Region</small>
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {vertexAuthMode === 'apikey' && (
                             <div className="api-form-field">
-                              <label className="api-form-label">
-                                <span className="api-label-icon">🆔</span> Project ID GCP
+                              <label className="api-form-label" htmlFor="vertex-api-key-input">
+                                <span className="api-label-icon">🔑</span> GCP Vertex AI API Key
                               </label>
                               <input
+                                id="vertex-api-key-input"
                                 className="api-modal__input"
-                                type="text"
-                                placeholder="misal: my-chatbot-project-12345"
-                                value={vertexProjectId}
-                                onChange={(e) => setVertexProjectId(e.target.value)}
+                                type="password"
+                                placeholder="Masukkan API Key dari GCP Console (Gemini Platform / API keys)..."
+                                value={vertexApiKey}
+                                onChange={(e) => setVertexApiKey(e.target.value)}
                               />
-                              <span className="api-input-hint">ID Proyek GCP Anda (otomatis terisi bila paste JSON).</span>
+                              <span className="api-input-hint">
+                                Buat di <strong>GCP Console &rarr; Gemini Platform &rarr; API keys</strong>. Otomatis memakai endpoint <code>global</code> (<code>aiplatform.googleapis.com</code>) dan billing/kredit proyek GCP tempat key dibuat, tanpa perlu isi Project ID atau JSON key.
+                              </span>
                             </div>
+                          )}
 
-                            <div className="api-form-field">
-                              <label className="api-form-label">
-                                <span className="api-label-icon">🌐</span> Region / Location
-                              </label>
-                              <select
-                                className="api-modal__input api-select-dropdown"
-                                value={vertexLocation}
-                                onChange={(e) => setVertexLocation(e.target.value)}
-                              >
-                                <option value="global">global (🌍 Rekomendasi Google untuk Flex PayGo)</option>
-                                <option value="us-central1">us-central1 (Iowa - Kuota Terbesar)</option>
-                                <option value="asia-southeast1">asia-southeast1 (Singapura - Latensi Cepat)</option>
-                                <option value="asia-east1">asia-east1 (Taiwan)</option>
-                                <option value="us-east4">us-east4 (Virginia)</option>
-                                <option value="europe-west1">europe-west1 (Belgia)</option>
-                              </select>
-                              <span className="api-input-hint">Wilayah server komputasi Vertex AI (pilih "global" atau "us-central1").</span>
-                            </div>
-                          </div>
+                          {vertexAuthMode === 'service_account' && (
+                            <>
+                              <div className="api-form-grid">
+                                <div className="api-form-field">
+                                  <label className="api-form-label">
+                                    <span className="api-label-icon">🆔</span> Project ID GCP
+                                  </label>
+                                  <input
+                                    className="api-modal__input"
+                                    type="text"
+                                    placeholder="misal: my-chatbot-project-12345"
+                                    value={vertexProjectId}
+                                    onChange={(e) => setVertexProjectId(e.target.value)}
+                                  />
+                                  <span className="api-input-hint">ID Proyek GCP Anda (otomatis terisi bila paste JSON).</span>
+                                </div>
+
+                                <div className="api-form-field">
+                                  <label className="api-form-label">
+                                    <span className="api-label-icon">🌐</span> Region / Location
+                                  </label>
+                                  <select
+                                    className="api-modal__input api-select-dropdown"
+                                    value={vertexLocation}
+                                    onChange={(e) => setVertexLocation(e.target.value)}
+                                  >
+                                    <option value="global">global (🌍 Rekomendasi Google untuk Flex PayGo)</option>
+                                    <option value="us-central1">us-central1 (Iowa - Kuota Terbesar)</option>
+                                    <option value="asia-southeast1">asia-southeast1 (Singapura - Latensi Cepat)</option>
+                                    <option value="asia-east1">asia-east1 (Taiwan)</option>
+                                    <option value="us-east4">us-east4 (Virginia)</option>
+                                    <option value="europe-west1">europe-west1 (Belgia)</option>
+                                  </select>
+                                  <span className="api-input-hint">Wilayah server komputasi Vertex AI (pilih "global" atau "us-central1").</span>
+                                </div>
+                              </div>
+                            </>
+                          )}
 
                           <div className="api-form-field">
                             <label className="api-form-label">
@@ -1574,28 +1647,30 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                               <option value="standard">Standard Tier (Harga Normal / Prioritas Standar)</option>
                             </select>
                             <span className="api-input-hint">
-                              Flex Tier mengaktifkan <code>service_tier="flex"</code> yang memangkas biaya token secara drastis untuk menghemat kredit GCP Anda.
+                              Flex Tier mengaktifkan header <code>X-Vertex-AI-LLM-Shared-Request-Type: flex</code> untuk menghemat kredit GCP Anda.
                             </span>
                           </div>
 
-                          <div className="api-form-field">
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <label className="api-form-label">
-                                <span className="api-label-icon">📜</span> Service Account JSON Key
-                              </label>
-                              <span style={{ fontSize: '11px', color: '#94a3b8' }}>Bisa Paste JSON atau Tulis Path File</span>
+                          {vertexAuthMode === 'service_account' && (
+                            <div className="api-form-field">
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <label className="api-form-label">
+                                  <span className="api-label-icon">📜</span> Service Account JSON Key
+                                </label>
+                                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Bisa Paste JSON atau Tulis Path File</span>
+                              </div>
+                              <textarea
+                                className="api-modal__input api-textarea-code"
+                                rows={4}
+                                placeholder={`Paste isi file service_account.json di sini...\nAtau isi path file lokal di VPS/Docker, contoh: /app/gcp-key.json\n(Bisa dikosongkan jika menggunakan GOOGLE_APPLICATION_CREDENTIALS di Docker)`}
+                                value={vertexCredentials}
+                                onChange={(e) => handleVertexCredentialsChange(e.target.value)}
+                              />
+                              <span className="api-input-hint">
+                                Butuh role <code>Vertex AI User</code> (<code>roles/aiplatform.user</code>). Disimpan aman di browser/Docker Anda.
+                              </span>
                             </div>
-                            <textarea
-                              className="api-modal__input api-textarea-code"
-                              rows={4}
-                              placeholder={`Paste isi file service_account.json di sini...\nAtau isi path file lokal di VPS/Docker, contoh: /app/gcp-key.json\n(Bisa dikosongkan jika menggunakan GOOGLE_APPLICATION_CREDENTIALS di Docker)`}
-                              value={vertexCredentials}
-                              onChange={(e) => handleVertexCredentialsChange(e.target.value)}
-                            />
-                            <span className="api-input-hint">
-                              Butuh role <code>Vertex AI User</code> (<code>roles/aiplatform.user</code>). Disimpan aman di browser/Docker Anda.
-                            </span>
-                          </div>
+                          )}
                         </div>
                       )}
 
