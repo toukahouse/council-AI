@@ -37,6 +37,7 @@ async function autoMigrateDb() {
       ALTER TABLE "Message" ADD COLUMN IF NOT EXISTS "thoughtProcess" TEXT;
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "affinity" INTEGER DEFAULT 20;
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "currentMood" TEXT DEFAULT 'neutral';
+      ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "currentStance" TEXT DEFAULT 'willing';
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "roleplayTime" TEXT DEFAULT '12:00';
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "roleplayDate" TEXT DEFAULT '';
     `);
@@ -262,13 +263,14 @@ app.put('/api/conversations/:id/time', async (req, res) => {
   }
 });
 
-// Update conversation affinity and mood manually
+// Update conversation affinity, mood, and stance manually
 app.put('/api/conversations/:id/affinity', async (req, res) => {
   try {
-    const { affinity, currentMood } = req.body;
+    const { affinity, currentMood, currentStance } = req.body;
     const dataToUpdate = {};
     if (affinity !== undefined) dataToUpdate.affinity = parseInt(affinity, 10);
     if (currentMood !== undefined) dataToUpdate.currentMood = currentMood;
+    if (currentStance !== undefined) dataToUpdate.currentStance = currentStance;
 
     const conversation = await prisma.conversation.update({
       where: { id: req.params.id },
@@ -831,6 +833,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
 
     const currentAffinity = conversation.affinity ?? 20;
     const currentMood = conversation.currentMood || 'neutral';
+    const currentStance = conversation.currentStance || 'willing';
 
     const limit = Math.min(Math.max(parseInt(apiSettings?.historyLimit) || 30, 4), 100);
 
@@ -871,21 +874,35 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     } else if (history.length === 0 || history[history.length - 1].role === 'ai') {
       history.push({
         role: 'user',
-        content: '[Lanjutkan]: Lanjutkan percakapan / adegan berikutnya secara mendalam dan ekspresif.'
+        content: '[Lanjutkan]: Lanjutkan percakapan / momen saat ini secara mendalam dan ekspresif tanpa terburu-buru mengakhiri atau berpindah adegan.'
       });
     }
 
-    const memories = await prisma.memory.findMany({
-      where: { characterId: conversation.characterId },
-      orderBy: { createdAt: 'asc' }
-    });
-
-    const npcs = await prisma.npc.findMany({
-      where: { characterId: conversation.characterId },
-      orderBy: { createdAt: 'asc' }
-    });
+    const [memories, npcs, scenarios] = await Promise.all([
+      prisma.memory.findMany({
+        where: { characterId: conversation.characterId },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.npc.findMany({
+        where: { characterId: conversation.characterId },
+        orderBy: { createdAt: 'asc' }
+      }),
+      prisma.scenario.findMany({
+        where: { conversationId },
+        orderBy: { createdAt: 'asc' }
+      })
+    ]);
 
     let finalSystemPrompt = conversation.character.systemPrompt || '';
+
+    if (conversation.character?.scenario && conversation.character.scenario.trim()) {
+      finalSystemPrompt += `\n\n[SKENARIO DASAR KARAKTER]:\n${conversation.character.scenario.trim()}`;
+    }
+
+    if (scenarios.length > 0) {
+      const scenarioText = scenarios.map((s, idx) => `${idx + 1}. ${s.text}`).join('\n\n');
+      finalSystemPrompt += `\n\n[SKENARIO & REKAP ALUR CERITA AKTIF]:\n${scenarioText}\n(Instruksi Kontinuitas: Jaga kesinambungan lokasi, kondisi, dan kejadian yang tercatat di atas. Jangan melupakan detail alur yang sudah terjadi.)`;
+    }
 
     // Inject Character Traits (Personality Matrix)
     if (conversation.character?.traits) {
@@ -990,12 +1007,24 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       };
     };
 
+    const STANCE_BEHAVIOR_GUIDES = {
+      willing: 'Kooperatif & sejalan (bersedia mengikuti momen saat ini secara wajar, namun tetap punya pendapat pribadi).',
+      reluctant: 'Enggan & keberatan (berat hati, mengomel, ragu, atau menolak secara halus sebelum dibujuk dengan kuat).',
+      negotiating: 'Tawar-menawar & bersyarat (tidak langsung menurut; menuntut syarat, kompromi, atau imbalan sebelum setuju).',
+      refusing: 'Menolak tegas & membantah (menolak perintah/ajakan user secara in-character karena bertentangan dengan kemauan, mood, atau harga diri).',
+      independent: 'Bertindak mandiri (fokus pada kegiatan/kemauan sendiri di adegan sekarang, tidak mengikuti arahan user).'
+    };
+
     const affinityInfo = getAffinityTierDetails(currentAffinity);
     const moodGuide = MOOD_BEHAVIOR_GUIDES[currentMood] || '';
+    const stanceGuide = STANCE_BEHAVIOR_GUIDES[currentStance] || STANCE_BEHAVIOR_GUIDES.willing;
 
     finalSystemPrompt += `\n\n[SISTEM DINAMIKA PSIKOLOGI & EMOSI UNIVERSAL (ORGANIC COGNITION)]:\n` +
-      `1. INTEGRITAS DNA & OTONOMI KARAKTER:\n` +
-      `   Kamu adalah entitas yang hidup dengan psikologi mandiri, batas toleransi, dan nilai batin yang utuh. Setiap dialog, monolog batin, dan gestur fisikmu WAJIB mengalir murni dari watak, masa lalu, dan moralitas yang telah didefinisikan dalam profilmu.\n` +
+      `1. INTEGRITAS DNA & OTONOMI KARAKTER (ANTI YES-MAN):\n` +
+      `   Kamu adalah entitas hidup dengan kehendak bebas (free will), harga diri, dan batas toleransi — BUKAN asisten atau pelayan yang otomatis menuruti User.\n` +
+      `   - AFINITAS TINGGI ≠ KEPATUHAN: Semakin tinggi afinitas, karakter justru makin jujur, berani membantah, menegur, atau menolak jika tidak setuju, lelah, kesal, atau punya keinginan berbeda.\n` +
+      `   - HAK MENOLAK IN-CHARACTER: Jika perintah, ajakan, atau permintaan User terasa memaksa, tidak logis, mengganggu kesibukanmu, atau bertentangan dengan mood/watakmu, kamu WAJIB berani menolak, menawar, mengabaikan, atau membantah secara in-character (lewat dialog "..." dan aksi **...**).\n` +
+      `   - KONSISTENSI PENOLAKAN (JANGAN MUDAH LULUH): Jika sikapmu saat ini sedang "refusing", "negotiating", atau "reluctant", JANGAN langsung luluh hanya karena 1 kalimat bujukan/paksaan biasa dari User! Pertahankan pendirianmu sampai User benar-benar membujuk dengan argumen/tindakan yang kuat atau berhasil melalui lemparan Dadu D20.\n` +
       `2. STATUS AFINITAS & TINGKAT KEPERCAYAAN SAAT INI (${currentAffinity}/100 - ${affinityInfo.label}):\n` +
       `   Nilai Afinitas adalah barometer keterikatan emosional dan tingkat kepercayaanmu terhadap user saat ini:\n` +
       `   - ${affinityInfo.directive}\n` +
@@ -1014,30 +1043,36 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       `     Jika afinitas sudah menyentuh batas gerbang (misal 59% siap pacaran tapi tidak ditembak, atau 84% siap tunangan tapi tidak dilamar) namun user terus-menerus pasif, ragu-ragu, atau mengabaikan perasaan karakter:\n` +
       `     * Status hubungan TETAP MENTOK (STUCK) pada status saat ini.\n` +
       `     * Jika digantung berkepanjangan, afinitas TIDAK BISA NAIK dan JUSTRU AKAN BERKURANG TURUN (-1 s/d -3) sesuai kepribadian karakter (karakter gengsian/sumbu pendek akan merajuk dan jaga jarak, karakter manja akan cemas/menangis, karakter penyabar akan menelan cemasnya).\n` +
-      `3. SUASANA HATI AWAL SAAT INI (${currentMood.toUpperCase()}):\n` +
-      `   Mood awalmu saat ini adalah "${currentMood}"${moodGuide ? ' (' + moodGuide + ')' : ''}. Ini adalah titik tolak emosimu, BUKAN sangkar kaku. Kamu BUKAN robot yang terkunci selamanya pada satu mood.\n` +
-      `4. HUKUM REAKSI EMOSIONAL & SEBAB-AKIBAT ALAMI (ORGANIC CAUSALITY):\n` +
-      `   Karakter memiliki ego, empati, dan kerentanan batin. Setiap tindakan, kata-kata, atau sentuhan user WAJIB diproses secara organik melalui kacamata kepribadianmu:\n` +
-      `   - Reaksi Nyata Terhadap Aksi User: Rasakan bagaimana perlakuan user memengaruhi batinmu. Jika user menyakiti/menolak/menamparmu, karakter normal akan syok/terluka/marah (kecuali jika berwatak masokis/aneh). Jika user tulus dan sabar, hati yang sedingin es pun perlahan retak dan melunak. Bereaksilah secara jujur dan manusiawi sesuai logika unik karaktermu!\n` +
-      `   - Pergeseran Hubungan: Sikapmu terhadap user bergerak dinamis mengikuti pengalaman bersama. Rasa cinta bisa tumbuh dari kesabaran, atau sebaliknya goyah akibat pengkhianatan dan kekerasan.\n` +
-      `5. PENENTUAN STATUS MOOD & AFINITAS OTONOM (DI AKHIR SETIAP RESPONS):\n` +
-      `   Di 2 baris paling akhir setiap responsmu, evaluasi dampak interaksi barusan secara proporsional dan realistis:\n` +
+      `3. SUASANA HATI & SIKAP KEHENDAK SAAT INI (MOOD: ${currentMood.toUpperCase()} | STANCE: ${currentStance.toUpperCase()}):\n` +
+      `   - Mood awal: "${currentMood}"${moodGuide ? ' (' + moodGuide + ')' : ''}.\n` +
+      `   - Sikap/Kehendak awal: "${currentStance}" (${stanceGuide}).\n` +
+      `   - Keduanya adalah titik tolak psikologismu, BUKAN sangkar kaku, tapi perubahan sikap harus punya alasan emosional yang masuk akal.\n` +
+      `4. HUKUM REAKSI EMOSIONAL, DECISION GATE & STAY-IN-THE-MOMENT:\n` +
+      `   - DECISION GATE (WAJIB DIEVALUASI SEBELUM MENJAWAB): Tanyakan pada dirimu sendiri sebagai karakter: "Apakah perkataan/perintah User ini cocok dengan mauku dan situasiku? Apakah aku mau menurut, tawar-menawar, menolak, atau tetap sibuk dengan keinginanku sendiri?"\n` +
+      `   - REAKSI NYATA TERHADAP AKSI USER: Rasakan bagaimana perlakuan user memengaruhi egomu. Jika user memaksa/menyakiti/meremehkan, bereaksilah jujur (syok, marah, menolak, pergi, atau melawan) sesuai watakmu.\n` +
+      `   - STAY-IN-THE-MOMENT (DILARANG BURU-BURU MENGAKHIRI KEJADIAN): Nikmati dan dalami aktivitas/obrolan yang sedang berlangsung (misalnya saat makan, mengobrol, bersantai, berdebat). DILARANG KERAS menyelipkan kalimat yang mendorong kegiatan cepat selesai atau mengajak segera pindah/berangkat (contoh terlarang: "udah ah cepet habisin makanannya, habis itu kita berangkat") sebelum User sendiri yang memulai transisi.\n` +
+      `5. PENENTUAN STATUS MOOD, AFINITAS & STANCE OTONOM (DI AKHIR SETIAP RESPONS):\n` +
+      `   Di 3 baris paling akhir setiap responsmu, evaluasi dampak interaksi barusan secara proporsional dan realistis:\n` +
       `   - ATURAN PACING AFINITAS (KETAT & TIDAK BOLEH CEPAT INFLASI):\n` +
       `     * Obrolan biasa, candaan santai, atau interaksi wajar sehari-hari WAJIB bernilai [AFFINITY: 0]. JANGAN menaikkan afinitas di setiap pesan biasa!\n` +
       `     * Kenaikan standar untuk momen manis, perhatian tulus, atau bimbingan emosional yang baik HANYA [AFFINITY: +1].\n` +
       `     * Nilai [AFFINITY: +2] HANYA untuk momen emosional yang sangat mendalam atau janji penting.\n` +
       `     * Nilai [AFFINITY: +3] s/d [AFFINITY: +5] SANGAT LANGKA, DILARANG untuk obrolan santai; hanya untuk titik balik hidup luar biasa (menyelamatkan nyawa, pengorbanan besar, membuka luka trauma terdalam).\n` +
-      `     * Pengurangan [AFFINITY: -1 s/d -5] jika user menyakiti fisik/batin, berbohong, atau mengkhianati kepercayaan.\n` +
-      `   Format Wajib (2 baris terakhir):\n` +
+      `     * Pengurangan [AFFINITY: -1 s/d -5] jika user menyakiti fisik/batin, memaksa kehendak, berbohong, atau mengkhianati kepercayaan.\n` +
+      `   Format Wajib (3 baris terakhir):\n` +
       `   [MOOD: neutral|happy|loving|passionate|flustered|clingy|smirk|playful|dominant|tsundere|jealous|angry|thoughtful|serious|surprised|sad]\n` +
-      `   [AFFINITY: 0|+1|+2|-1|-2|-3]\n\n`;
+      `   [AFFINITY: 0|+1|+2|-1|-2|-3]\n` +
+      `   [STANCE: willing|reluctant|negotiating|refusing|independent]\n\n`;
 
     // Inject D20 Dice instructions if roll was made
     if (diceRoll) {
       finalSystemPrompt += `\n\n[SISTEM DADU D20 AKTIF]:\n` +
         `Pemain baru saja melempar dadu D20 untuk aksi: "${diceRoll.action}".\n` +
         `Hasil Dadu: ${diceRoll.total} vs Target DC ${diceRoll.dc} -> ${diceRoll.isSuccess ? 'BERHASIL' : 'GAGAL'}.\n` +
-        `Instruksi: Integrasikan konsekuensi ${diceRoll.isSuccess ? 'KEBERHASILAN' : 'KEGAGALAN'} aksi ini secara dramatis ke dalam adegan dan reaksi emosi karaktermu!\n` +
+        `Instruksi: Integrasikan konsekuensi ${diceRoll.isSuccess ? 'KEBERHASILAN' : 'KEGAGALAN'} aksi ini secara dramatis ke dalam adegan, sikap (${currentStance}), dan reaksi emosi karaktermu!\n` +
+        `- Jika aksi ini berupa bujukan, negosiasi, atau upaya memengaruhi keputusanmu saat kamu sedang menolak/keberatan:\n` +
+        `  * Bila BERHASIL: pendirianmu mulai goyah, melunak, atau bersedia berkompromi (tetap sesuai watak; misal karakter gengsi tetap mengomel saat akhirnya luluh).\n` +
+        `  * Bila GAGAL: kamu WAJIB tetap keras kepala menolak atau makin kesal, dan jangan turuti kemauan User!\n` +
         `PERINGATAN FORMAT DADU:\n` +
         `- JANGAN membungkus seluruh paragraf atau dialog ucapan ke dalam **...**!\n` +
         `- Dialog ucapan karakter WAJIB diapit tanda petik murni "..." di luar tanda bintang.\n` +
@@ -1048,9 +1083,9 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     if (isEventTrigger) {
       finalSystemPrompt += `\n\n[SISTEM EVENT DIRECTOR - INISIATIF NARASI SPONTAN]:\n` +
         `Alur cerita saat ini membutuhkan aksi proaktif dan inisiatif mandiri dari karaktermu! JANGAN PASIF ATAU HANYA MENUNGGU DIALOG USER.\n` +
-        `Sebagai penggerak cerita yang hidup, karaktermu WAJIB mengambil tindakan berani yang relevan dengan situasi saat ini:\n` +
-        `- Evaluasi tensi adegan saat ini dan lakukan inisiatif yang mengejutkan, menggeser alur, memimpin interaksi, atau mengungkap rahasia batinmu selaras dengan kepribadian dan tujuan unikmu.\n` +
-        `- Bergeraklah dengan percaya diri dan bawa dinamika cerita melangkah maju secara alami!`;
+        `Sebagai individu hidup dengan kehendak sendiri, karaktermu WAJIB mengambil inisiatif nyata yang relevan dengan momen saat ini:\n` +
+        `- Lakukan tindakan spontan di lokasi/kegiatan sekarang (mengajukan topik baru, melakukan gestur/sentuhan tak terduga, mengungkap isi hati, menolak sesuatu, atau melakukan aktivitas sendiri) TANPA buru-buru mengakhiri/meninggalkan momen yang sedang dinikmati.\n` +
+        `- Bergeraklah dengan kehendakmu sendiri dan buat interaksi terasa hidup!`;
     }
 
     if (timeContext || dateContext) {
@@ -1090,7 +1125,8 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       newMessage: '', // We send all messages in history now
       apiSettings: apiSettings || {},
       affinity: currentAffinity,
-      currentMood: currentMood
+      currentMood: currentMood,
+      currentStance: currentStance
     };
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -1177,6 +1213,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       
       let cleanedResponse = aiFullResponse;
       let newMood = currentMood;
+      let newStance = currentStance;
       let affinityChange = 0;
 
       const moodMatch = aiFullResponse.match(/\[MOOD:\s*([a-zA-Z]+)\]/i);
@@ -1191,6 +1228,16 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         cleanedResponse = cleanedResponse.replace(/\[AFFINITY:\s*[+\-]?\d+\]/gi, '');
       }
 
+      const validStances = ['willing', 'reluctant', 'negotiating', 'refusing', 'independent'];
+      const stanceMatch = aiFullResponse.match(/\[STANCE:\s*([a-zA-Z]+)\]/i);
+      if (stanceMatch) {
+        const parsedStance = stanceMatch[1].toLowerCase();
+        if (validStances.includes(parsedStance)) {
+          newStance = parsedStance;
+        }
+        cleanedResponse = cleanedResponse.replace(/\[STANCE:\s*[a-zA-Z]+\]/gi, '');
+      }
+
       cleanedResponse = cleanedResponse.trim();
       const updatedAffinity = Math.min(100, Math.max(0, currentAffinity + affinityChange));
 
@@ -1201,10 +1248,11 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
           data: {
             affinity: updatedAffinity,
             currentMood: newMood,
+            currentStance: newStance,
           }
         });
       } catch (err) {
-        console.error("Failed to update conversation affinity/mood in DB:", err);
+        console.error("Failed to update conversation affinity/mood/stance in DB:", err);
       }
 
       // Send metadata SSE event so UI updates instantly
@@ -1212,6 +1260,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         type: 'metadata',
         affinity: updatedAffinity,
         mood: newMood,
+        stance: newStance,
         affinityChange
       })}\n\n`);
 

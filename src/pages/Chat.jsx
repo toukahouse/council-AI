@@ -38,6 +38,14 @@ const MOOD_MAP = {
   sad: { emoji: '😢', label: 'Sedih', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.14)', border: 'rgba(148, 163, 184, 0.28)' },
 };
 
+const STANCE_MAP = {
+  willing: { emoji: '✨', label: 'Kooperatif', color: '#34d399', bg: 'rgba(16, 185, 129, 0.12)', border: 'rgba(52, 211, 153, 0.25)' },
+  reluctant: { emoji: '😒', label: 'Enggan', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.14)', border: 'rgba(245, 158, 11, 0.3)' },
+  negotiating: { emoji: '🤝', label: 'Nego', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.14)', border: 'rgba(56, 189, 248, 0.3)' },
+  refusing: { emoji: '🛑', label: 'Menolak', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.16)', border: 'rgba(244, 63, 94, 0.35)' },
+  independent: { emoji: '🦋', label: 'Mandiri', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.14)', border: 'rgba(192, 132, 252, 0.3)' },
+};
+
 const getAffinityTier = (val) => {
   if (val >= 95) return { label: 'Suami-Istri / Ikatan Abadi', color: '#f43f5e' };
   if (val >= 80) return { label: 'Belahan Jiwa / Tunangan', color: '#ec4899' };
@@ -149,6 +157,7 @@ export default function Chat({ onNavigate, conversationData }) {
 
   const [affinity, setAffinity] = useState(conversationData?.affinity ?? 20);
   const [currentMood, setCurrentMood] = useState(conversationData?.currentMood || 'neutral');
+  const [currentStance, setCurrentStance] = useState(conversationData?.currentStance || 'willing');
   
   const [roleplayTime, setRoleplayTime] = useState(conversationData?.roleplayTime || '12:00');
   const [roleplayDate, setRoleplayDate] = useState(conversationData?.roleplayDate || '');
@@ -161,8 +170,11 @@ export default function Chat({ onNavigate, conversationData }) {
       if (conversationData.currentMood) {
         setCurrentMood(conversationData.currentMood);
       }
+      if (conversationData.currentStance) {
+        setCurrentStance(conversationData.currentStance);
+      }
     }
-  }, [conversationData?.id, conversationData?.affinity, conversationData?.currentMood]);
+  }, [conversationData?.id, conversationData?.affinity, conversationData?.currentMood, conversationData?.currentStance]);
 
   const handleSaveAffinity = async (newAffinity, newMood) => {
     setAffinity(newAffinity);
@@ -621,7 +633,8 @@ export default function Chat({ onNavigate, conversationData }) {
                     } else if (parsed.type === 'metadata') {
                       if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
                       if (parsed.mood) setCurrentMood(parsed.mood);
-                      setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, affinityChange: parsed.affinityChange } : m));
+                      if (parsed.stance) setCurrentStance(parsed.stance);
+                      setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
                     }
                   } catch (e) {
                     // ignore
@@ -662,7 +675,8 @@ export default function Chat({ onNavigate, conversationData }) {
                 } else if (parsed.type === 'metadata') {
                   if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
                   if (parsed.mood) setCurrentMood(parsed.mood);
-                  setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, affinityChange: parsed.affinityChange } : m));
+                  if (parsed.stance) setCurrentStance(parsed.stance);
+                  setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
                 } else if (parsed.type === 'error') {
                   console.error("AI stream error:", parsed.chunk);
                 }
@@ -1089,6 +1103,24 @@ export default function Chat({ onNavigate, conversationData }) {
               >
                 <span>{MOOD_MAP[currentMood].emoji}</span>
                 <span className="chat-header__mood-label">{MOOD_MAP[currentMood].label}</span>
+              </span>
+            )}
+
+            {/* Current Stance / Free Will Badge (shown when not willing) */}
+            {currentStance && currentStance !== 'willing' && STANCE_MAP[currentStance] && (
+              <span
+                className="chat-header__mood-badge"
+                title={`Sikap Kehendak: ${STANCE_MAP[currentStance].label} — Klik untuk coba bujuk / lempar Dadu D20`}
+                onClick={() => setIsDiceModalOpen(true)}
+                style={{
+                  cursor: 'pointer',
+                  color: STANCE_MAP[currentStance].color,
+                  background: STANCE_MAP[currentStance].bg,
+                  border: `1px solid ${STANCE_MAP[currentStance].border}`
+                }}
+              >
+                <span>{STANCE_MAP[currentStance].emoji}</span>
+                <span className="chat-header__mood-label">{STANCE_MAP[currentStance].label}</span>
               </span>
             )}
 

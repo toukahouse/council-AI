@@ -59,6 +59,7 @@ model Conversation {
   roleplayDate String?   @default("")
   affinity     Int?      @default(20)
   currentMood  String?   @default("neutral")
+  currentStance String?  @default("willing")
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 }
