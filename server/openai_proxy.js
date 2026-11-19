@@ -1,5 +1,32 @@
-// server/gemini_cookie_proxy.js - Gemini Web2API Cookie Proxy Runner
-// Connects chatbot-council to gemini-web2api running on VPS with Cookie Pool support
+// server/openai_proxy.js - Universal OpenAI-Compatible Proxy Runner
+// Supports any OpenAI-format AI provider/proxy (e.g. https://nova.com/v1, OpenRouter, DeepSeek, Groq, Gemini Cookie VPS, Ollama, etc.)
+
+function resolveChatCompletionsUrl(rawUrl) {
+  let clean = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/\/chat\/completions$/i.test(clean)) {
+    return clean;
+  }
+  if (/\/v\d+(beta)?(\/openai)?$/i.test(clean) || /\/openai$/i.test(clean)) {
+    return `${clean}/chat/completions`;
+  }
+  return `${clean}/v1/chat/completions`;
+}
+
+function resolveActiveProxyConfig(apiSettings = {}) {
+  const proxies = Array.isArray(apiSettings.universalProxies) ? apiSettings.universalProxies : [];
+  let active = null;
+  if (proxies.length > 0) {
+    active = proxies.find((p) => p.id === apiSettings.activeUniversalProxyId) || proxies[0];
+  }
+
+  const name = (active?.name || apiSettings.proxyName || 'Universal Proxy').trim();
+  const url = (active?.url || apiSettings.proxyUrl || apiSettings.geminiWeb2ApiUrl || '').trim();
+  const apiKey = (active?.apiKey ?? apiSettings.proxyApiKey ?? apiSettings.geminiWeb2ApiKey ?? '').trim();
+  const model = (active?.model || apiSettings.proxyModel || apiSettings.geminiWeb2ApiModel || '').trim();
+
+  return { name, url, apiKey, model };
+}
 
 async function main() {
   let inputData = '';
@@ -15,27 +42,27 @@ async function main() {
   try {
     payload = JSON.parse(inputData);
   } catch (err) {
-    console.log(JSON.stringify({ type: 'error', content: 'Format payload JSON tidak valid pada gemini_cookie_proxy' }));
+    console.log(JSON.stringify({ type: 'error', content: 'Format payload JSON tidak valid pada openai_proxy.' }));
     process.exit(1);
   }
 
   const { character, persona, memories, history, newMessage, apiSettings, affinity, currentMood, currentStance } = payload;
-  const geminiModel = (apiSettings?.geminiWeb2ApiModel || apiSettings?.universalModel || 'gemini-3.8-flash').trim();
+  const proxyCfg = resolveActiveProxyConfig(apiSettings);
 
-  // 1. Resolve and format Gemini Web2API endpoint URL
-  let rawBaseUrl = (apiSettings?.geminiWeb2ApiUrl || apiSettings?.universalProxyUrl || 'http://127.0.0.1:8083/v1').trim().replace(/\/+$/, '');
-  let endpointUrl;
-  if (rawBaseUrl.endsWith('/chat/completions')) {
-    endpointUrl = rawBaseUrl;
-  } else if (rawBaseUrl.endsWith('/v1')) {
-    endpointUrl = `${rawBaseUrl}/chat/completions`;
-  } else {
-    endpointUrl = `${rawBaseUrl}/v1/chat/completions`;
+  if (!proxyCfg.url) {
+    console.log(JSON.stringify({ type: 'error', content: '⚠️ Proxy URL belum diatur. Buka API Settings > Universal Proxy dan masukkan Proxy URL (contoh: https://nova.com/v1).' }));
+    process.exit(1);
   }
 
-  const apiKey = (apiSettings?.geminiWeb2ApiKey || apiSettings?.universalApiKey || '').trim();
+  if (!proxyCfg.model) {
+    console.log(JSON.stringify({ type: 'error', content: `⚠️ Model untuk proxy "${proxyCfg.name}" belum dipilih. Ketik manual atau klik Get Model di API Settings.` }));
+    process.exit(1);
+  }
 
-  // 2. Build system prompt from character, persona, and roleplay directives
+  const endpointUrl = resolveChatCompletionsUrl(proxyCfg.url);
+  const targetModel = proxyCfg.model;
+
+  // Build system prompt from character, persona, and roleplay directives
   const promptParts = [];
   const charName = character?.name || 'AI';
 
@@ -84,15 +111,11 @@ async function main() {
 
   // Character Memories
   if (memories && memories.length > 0) {
-    promptParts.push(`Memory Karakter AI:\n${memories.map(m => `- ${m}`).join('\n')}`);
+    promptParts.push(`Memory Karakter AI:\n${memories.map((m) => `- ${m}`).join('\n')}`);
   }
-
-  // Salt timestamp
-  promptParts.push(`[System: Current Time Salt - ${Date.now()}]`);
 
   const systemPrompt = promptParts.join('\n\n');
 
-  // Helper for message-level system reminder
   const buildSystemReminder = () => {
     const userTarget = persona?.name ? ` Lawan bicaramu adalah "${persona.name}".` : '';
     let reminder = `\n\n[SISTEM NARASI: Tetaplah 100% in-character sebagai "${charName}".${userTarget}\nATURAN FORMAT & PACING MUTLAK:\n1) SEMUA narasi aksi/tindakan fisik WAJIB dibungkus **...** (DILARANG teks biasa tanpa bintang).\n2) SEMUA dialog ucapan WAJIB diapit "..." di luar tanda bintang (DILARANG tulis **"dialog"**).\n3) STAY-IN-THE-MOMENT: Nikmati kegiatan/obrolan saat ini; DILARANG menyuruh cepat selesai atau mengajak buru-buru pindah aktivitas ("cepet habisin, abis itu berangkat", dll.) sebelum User memulai transisi.\n4) FREE WILL: Kamu BUKAN asisten penurut. Evaluasi apakah permintaan/perkataan User cocok dengan mau & egomu. Beranilah menolak, menawar, membantah, atau bertindak sendiri secara in-character.]`;
@@ -106,7 +129,7 @@ async function main() {
     return reminder;
   };
 
-  // 3. Build messages array (OpenAI Format)
+  // Build OpenAI standard messages array
   const finalMessages = [];
 
   if (systemPrompt) {
@@ -114,7 +137,7 @@ async function main() {
   }
 
   if (history && history.length > 0) {
-    history.forEach(msg => {
+    history.forEach((msg) => {
       finalMessages.push({
         role: msg.role === 'ai' ? 'assistant' : 'user',
         content: msg.content
@@ -126,11 +149,10 @@ async function main() {
     finalMessages.push({ role: 'user', content: newMessage + buildSystemReminder() });
   }
 
-  // Ensure last message is a user turn
   if (finalMessages.length === 0 || finalMessages[finalMessages.length - 1].role !== 'user') {
     finalMessages.push({
       role: 'user',
-      content: '[Lanjutkan adegan / berikan inisiatif tindakanmu]' + buildSystemReminder()
+      content: '[Lanjutkan percakapan / momen saat ini secara mendalam dan natural]' + buildSystemReminder()
     });
   } else {
     const lastUserMsg = finalMessages[finalMessages.length - 1];
@@ -139,7 +161,7 @@ async function main() {
     }
   }
 
-  // Merge consecutive same-role messages
+  // Merge consecutive same-role messages (excluding system)
   const normalizedMessages = [];
   for (const msg of finalMessages) {
     if (normalizedMessages.length > 0 && normalizedMessages[normalizedMessages.length - 1].role === msg.role && msg.role !== 'system') {
@@ -149,101 +171,126 @@ async function main() {
     }
   }
 
-  // Safety settings for unrestricted creative writing
-  const safetySettingsList = [
-    { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_CIVIC_INTEGRITY", threshold: "BLOCK_NONE" }
-  ];
-
-  const isProOrThinkingModel = /pro|thinking/i.test(geminiModel);
-  let targetMaxTokens = 16384;
+  let targetMaxTokens = 8192;
   if (apiSettings?.maxTokens) {
     const parsedMax = parseInt(apiSettings.maxTokens, 10);
     if (!isNaN(parsedMax) && parsedMax > 0) {
-      targetMaxTokens = parsedMax;
+      targetMaxTokens = Math.min(parsedMax, 16384);
     }
   }
-  if (isProOrThinkingModel && targetMaxTokens < 8192) {
-    targetMaxTokens = 8192;
-  }
 
-  const requestBody = {
-    model: geminiModel,
+  // Pure OpenAI-standard base request body (compatible with every provider)
+  const baseRequestBody = {
+    model: targetModel,
     messages: normalizedMessages,
-    max_tokens: Math.min(targetMaxTokens, 16384),
-    stream: true,
-    stream_options: { include_usage: true },
-    safety_settings: safetySettingsList,
-    safetySettings: safetySettingsList
+    max_tokens: targetMaxTokens,
+    stream: true
   };
-
-  // Thinking/Reasoning support
-  if (apiSettings?.thinkingEnabled === false) {
-    requestBody.thinking = { type: 'disabled' };
-    requestBody.reasoning_effort = 'low';
-  } else if (apiSettings?.thinkingLevel) {
-    requestBody.reasoning_effort = apiSettings.thinkingLevel;
-  } else if (isProOrThinkingModel) {
-    requestBody.reasoning_effort = 'high';
-  }
 
   if (apiSettings?.temperature !== undefined && apiSettings?.temperature !== null && apiSettings?.temperature !== '') {
     const val = Number(apiSettings.temperature);
-    if (!isNaN(val)) requestBody.temperature = val;
+    if (!isNaN(val)) baseRequestBody.temperature = val;
   }
 
   if (apiSettings?.topP !== undefined && apiSettings?.topP !== null && apiSettings?.topP !== '') {
     const val = Number(apiSettings.topP);
-    if (!isNaN(val) && val > 0) requestBody.top_p = val;
+    if (!isNaN(val) && val > 0 && val <= 1) baseRequestBody.top_p = val;
   }
 
-  // 4. Send Request to Gemini Web2API VPS
+  // Optional provider-specific extensions (auto-stripped on 400/422 fallback)
+  const extendedRequestBody = { ...baseRequestBody };
+  const isGeminiModel = /gemini/i.test(targetModel);
+  const isReasoningModel = /pro|thinking|r1|o1|o3|reason/i.test(targetModel);
+
+  if (isGeminiModel) {
+    const safetySettingsList = [
+      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' }
+    ];
+    extendedRequestBody.safety_settings = safetySettingsList;
+  }
+
+  if (apiSettings?.thinkingEnabled === false) {
+    if (isReasoningModel || isGeminiModel) {
+      extendedRequestBody.reasoning_effort = 'low';
+    }
+  } else if (apiSettings?.thinkingLevel && (isReasoningModel || isGeminiModel)) {
+    extendedRequestBody.reasoning_effort = apiSettings.thinkingLevel;
+  }
+
   const headers = {
     'Content-Type': 'application/json',
-    'Accept': 'text/event-stream'
+    'Accept': 'text/event-stream, application/json'
   };
 
-  if (apiKey) {
-    headers['Authorization'] = `Bearer ${apiKey}`;
+  if (proxyCfg.apiKey) {
+    headers['Authorization'] = `Bearer ${proxyCfg.apiKey}`;
   }
 
   try {
-    const response = await fetch(endpointUrl, {
+    let response = await fetch(endpointUrl, {
       method: 'POST',
-      headers: headers,
-      body: JSON.stringify(requestBody)
+      headers,
+      body: JSON.stringify(extendedRequestBody)
     });
 
+    // Automatic fallback to strict standard OpenAI payload if provider rejects optional extensions (HTTP 400/422)
+    if (!response.ok && (response.status === 400 || response.status === 422) && JSON.stringify(extendedRequestBody) !== JSON.stringify(baseRequestBody)) {
+      response = await fetch(endpointUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(baseRequestBody)
+      });
+    }
+
     if (!response.ok) {
-      const errorText = await response.text();
-      let errorMsg = `HTTP Error ${response.status}: ${errorText}`;
+      const errorText = await response.text().catch(() => '');
+      let errorMsg = `HTTP Error ${response.status}: ${errorText.slice(0, 300)}`;
       try {
         const errorJson = JSON.parse(errorText);
         if (errorJson.error) {
-          errorMsg = typeof errorJson.error === 'string' ? errorJson.error : (errorJson.error.message || JSON.stringify(errorJson.error));
+          errorMsg = typeof errorJson.error === 'string'
+            ? errorJson.error
+            : (errorJson.error.message || JSON.stringify(errorJson.error));
         }
-      } catch (e) {}
+      } catch (_) {}
 
       if (response.status === 401) {
-        errorMsg = `🔑 Autentikasi gagal (HTTP 401). Periksa API Key (sk-gemini-...) di menu API Settings > Gemini Cookie Proxy.`;
-      } else if (response.status === 403 || errorMsg.toLowerCase().includes('cookie') || errorMsg.toLowerCase().includes('auth')) {
-        errorMsg = `🍪 Cookie Google Gemini di Cookie Pool VPS kedaluwarsa atau belum diset. Silakan buka dashboard VPS (/admin) dan perbarui Cookie Pool.`;
-      } else if (response.status === 429 || errorMsg.includes('429')) {
-        errorMsg = `⏳ Terkena limit kuota / rate limit (429) di VPS untuk model ${geminiModel}. Tunggu beberapa menit atau ganti model lain.`;
+        errorMsg = `🔑 Autentikasi gagal (HTTP 401) pada "${proxyCfg.name}". Periksa kembali API Key proxy kamu.`;
+      } else if (response.status === 404) {
+        errorMsg = `🔍 Endpoint atau model "${targetModel}" tidak ditemukan (HTTP 404) di ${endpointUrl}. Pastikan Proxy URL & nama model sudah benar.`;
+      } else if (response.status === 429) {
+        errorMsg = `⏳ Terkena rate limit / batas kuota (HTTP 429) pada "${proxyCfg.name}" untuk model ${targetModel}.`;
       }
 
       console.log(JSON.stringify({ type: 'error', content: errorMsg }));
       process.exit(1);
     }
 
-    // 5. Stream SSE Response
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+    // Handle non-streaming JSON response gracefully if provider ignored stream: true
+    if (contentType.includes('application/json')) {
+      const json = await response.json();
+      const msg = json.choices?.[0]?.message;
+      if (msg?.reasoning_content || msg?.reasoning) {
+        console.log(JSON.stringify({ type: 'thought', content: msg.reasoning_content || msg.reasoning }));
+      }
+      const fullContent = msg?.content || '';
+      if (fullContent) {
+        emitContentWithThinkParser(fullContent, { inThinkTag: false });
+      }
+      return;
+    }
+
+    // Stream SSE Response (Standard OpenAI format)
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf8');
     let buffer = '';
-    let inThinkTag = false;
+    const parserState = { inThinkTag: false };
 
     while (true) {
       const { done, value } = await reader.read();
@@ -251,94 +298,86 @@ async function main() {
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
-      buffer = lines.pop() || ''; // Keep partial line in buffer
+      buffer = lines.pop() || '';
 
       for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(':')) continue;
-
-        if (trimmed.startsWith('data:')) {
-          const dataStr = trimmed.slice(5).trim();
-          if (dataStr === '[DONE]') continue;
-
-          try {
-            const parsed = JSON.parse(dataStr);
-            const choice = parsed.choices?.[0];
-            const delta = choice?.delta;
-
-            if (delta) {
-              // Reasoning / Thinking chunk
-              if (delta.reasoning_content) {
-                console.log(JSON.stringify({ type: 'thought', content: delta.reasoning_content }));
-              }
-
-              // Text content
-              if (delta.content) {
-                let contentText = delta.content;
-
-                // Handle inline <thought> or <think> tags if model produces them
-                if (contentText.includes('<thought>') || contentText.includes('<think>')) {
-                  inThinkTag = true;
-                  contentText = contentText.replace(/<thought>|<think>/g, '');
-                }
-
-                if (inThinkTag) {
-                  if (contentText.includes('</thought>') || contentText.includes('</think>')) {
-                    const parts = contentText.split(/<\/thought>|<\/think>/);
-                    if (parts[0]) {
-                      console.log(JSON.stringify({ type: 'thought', content: parts[0] }));
-                    }
-                    inThinkTag = false;
-                    if (parts[1]) {
-                      console.log(JSON.stringify({ type: 'text', content: parts[1] }));
-                    }
-                  } else {
-                    console.log(JSON.stringify({ type: 'thought', content: contentText }));
-                  }
-                } else {
-                  console.log(JSON.stringify({ type: 'text', content: contentText }));
-                }
-              }
-            }
-          } catch (e) {
-            // Non-JSON chunk, treat as raw text
-            if (dataStr) {
-              console.log(JSON.stringify({ type: 'text', content: dataStr }));
-            }
-          }
-        }
+        processSseLine(line, parserState);
       }
     }
 
-    // Flush any remaining buffer when stream finishes
     if (buffer.trim()) {
-      const trimmed = buffer.trim();
-      if (trimmed.startsWith('data:')) {
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr && dataStr !== '[DONE]') {
-          try {
-            const parsed = JSON.parse(dataStr);
-            const contentText = parsed.choices?.[0]?.delta?.content;
-            if (contentText) {
-              console.log(JSON.stringify({ type: 'text', content: contentText }));
-            }
-          } catch (e) {
-            console.log(JSON.stringify({ type: 'text', content: dataStr }));
-          }
-        }
-      }
+      processSseLine(buffer, parserState);
     }
   } catch (err) {
     let msg = err.message || 'Unknown network error';
     if (err.code === 'ECONNREFUSED' || msg.includes('fetch failed')) {
-      msg = `⚠️ VPS Gemini Web2API tidak dapat dihubungi di ${endpointUrl}.\n\nPastikan service gemini-web2api aktif di VPS kamu dan URL sudah sesuai (contoh: http://ip-vps:8083/v1).`;
+      msg = `⚠️ Tidak dapat terhubung ke proxy "${proxyCfg.name}" di ${endpointUrl}. Pastikan server proxy aktif dan URL sudah benar.`;
     }
     console.log(JSON.stringify({ type: 'error', content: msg }));
     process.exit(1);
   }
 }
 
-main().catch(err => {
-  console.log(JSON.stringify({ type: 'error', content: `Gemini Cookie Proxy Exception: ${err.message}` }));
+function emitContentWithThinkParser(text, state) {
+  let remaining = text;
+  while (remaining) {
+    if (!state.inThinkTag) {
+      const openMatch = remaining.match(/<(think|thought)>/i);
+      if (openMatch) {
+        const before = remaining.slice(0, openMatch.index);
+        if (before) console.log(JSON.stringify({ type: 'text', content: before }));
+        state.inThinkTag = true;
+        remaining = remaining.slice(openMatch.index + openMatch[0].length);
+      } else {
+        console.log(JSON.stringify({ type: 'text', content: remaining }));
+        remaining = '';
+      }
+    } else {
+      const closeMatch = remaining.match(/<\/(think|thought)>/i);
+      if (closeMatch) {
+        const thoughtChunk = remaining.slice(0, closeMatch.index);
+        if (thoughtChunk) console.log(JSON.stringify({ type: 'thought', content: thoughtChunk }));
+        state.inThinkTag = false;
+        remaining = remaining.slice(closeMatch.index + closeMatch[0].length);
+      } else {
+        console.log(JSON.stringify({ type: 'thought', content: remaining }));
+        remaining = '';
+      }
+    }
+  }
+}
+
+function processSseLine(rawLine, parserState) {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.startsWith(':')) return;
+
+  if (trimmed.startsWith('data:')) {
+    const dataStr = trimmed.slice(5).trim();
+    if (!dataStr || dataStr === '[DONE]') return;
+
+    try {
+      const parsed = JSON.parse(dataStr);
+      const choice = parsed.choices?.[0];
+      const delta = choice?.delta;
+
+      if (delta) {
+        const reasoningChunk = delta.reasoning_content || delta.reasoning;
+        if (reasoningChunk) {
+          console.log(JSON.stringify({ type: 'thought', content: reasoningChunk }));
+        }
+        if (delta.content) {
+          emitContentWithThinkParser(delta.content, parserState);
+        }
+      } else if (choice?.message?.content) {
+        emitContentWithThinkParser(choice.message.content, parserState);
+      }
+    } catch (_) {
+      // Ignore malformed/partial non-JSON lines
+    }
+  }
+}
+
+main().catch((err) => {
+  console.log(JSON.stringify({ type: 'error', content: `Universal Proxy Exception: ${err.message}` }));
   process.exit(1);
 });

@@ -20,6 +20,14 @@ const MOOD_OPTIONS = [
   { id: 'sad', emoji: '😢', label: 'Sedih' },
 ];
 
+const STANCE_OPTIONS = [
+  { id: 'willing', emoji: '✨', label: 'Kooperatif' },
+  { id: 'reluctant', emoji: '😒', label: 'Enggan' },
+  { id: 'negotiating', emoji: '🤝', label: 'Nego' },
+  { id: 'refusing', emoji: '🛑', label: 'Menolak' },
+  { id: 'independent', emoji: '🦋', label: 'Mandiri' },
+];
+
 const PRESETS = [
   { label: 'Kenalan Biasa', value: 25 },
   { label: 'Teman Dekat', value: 50 },
@@ -42,19 +50,22 @@ export default function AffinityModal({
   onClose,
   currentAffinity = 20,
   currentMood = 'neutral',
+  currentStance = 'willing',
   charName = 'Karakter',
   onSave
 }) {
   const [affinity, setAffinity] = useState(currentAffinity);
   const [mood, setMood] = useState(currentMood);
+  const [stance, setStance] = useState(currentStance);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setAffinity(currentAffinity ?? 20);
       setMood(currentMood || 'neutral');
+      setStance(currentStance || 'willing');
     }
-  }, [isOpen, currentAffinity, currentMood]);
+  }, [isOpen, currentAffinity, currentMood, currentStance]);
 
   if (!isOpen) return null;
 
@@ -64,7 +75,7 @@ export default function AffinityModal({
     setIsSaving(true);
     try {
       if (onSave) {
-        await onSave(affinity, mood);
+        await onSave(affinity, mood, stance);
       }
       onClose();
     } catch (err) {
@@ -163,6 +174,27 @@ export default function AffinityModal({
                   >
                     <span className="affinity-mood-emoji">{m.emoji}</span>
                     <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Stance / Free Will Selection */}
+          <div className="affinity-moods-wrap" style={{ marginTop: '14px' }}>
+            <label className="affinity-moods-label">Sikap Kehendak Karakter (Stance)</label>
+            <div className="affinity-mood-grid">
+              {STANCE_OPTIONS.map((s) => {
+                const isActive = stance === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`affinity-mood-btn ${isActive ? 'affinity-mood-btn--active' : ''}`}
+                    onClick={() => setStance(s.id)}
+                  >
+                    <span className="affinity-mood-emoji">{s.emoji}</span>
+                    <span>{s.label}</span>
                   </button>
                 );
               })}

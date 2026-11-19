@@ -13,15 +13,14 @@ const __dirname = path.dirname(__filename);
 
 dotenv.config();
 
-// Load Universal Proxy Manager
-import * as universalManager from './universal_manager.js';
-
 const connectionString = process.env.DATABASE_URL;
 const pool = new pg.Pool({ 
   connectionString,
   max: 10,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
+  connectionTimeoutMillis: 25000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
 });
 
 pool.on('error', (err) => {
@@ -478,222 +477,139 @@ app.delete('/api/messages/:id', async (req, res) => {
 
 
 // ==========================================
-// UNIVERSAL PROXY (GEMINI & CLAUDE WEB2API) ROUTES
+// UNIVERSAL OPENAI-COMPATIBLE PROXY ROUTES
 // ==========================================
 
-// Get Universal Proxy status
-app.get('/api/universal/status', async (req, res) => {
-  try {
-    const status = await universalManager.getUniversalStatus();
-    res.json(status);
-  } catch (error) {
-    console.error('Universal status error:', error);
-    res.status(500).json({ error: 'Failed to get universal proxy status' });
+function resolveOpenAiProxyUrls(rawUrl) {
+  let clean = (rawUrl || '').trim().replace(/\/+$/, '');
+  clean = clean.replace(/\/chat\/completions$/i, '').replace(/\/models$/i, '');
+  if (!clean) return null;
+
+  const hasVersionSegment = /\/v\d+(beta)?(\/openai)?$/i.test(clean) || /\/openai$/i.test(clean);
+  if (hasVersionSegment) {
+    return {
+      modelsUrls: [`${clean}/models`],
+      chatUrl: `${clean}/chat/completions`,
+    };
   }
-});
+  return {
+    modelsUrls: [`${clean}/v1/models`, `${clean}/models`],
+    chatUrl: `${clean}/v1/chat/completions`,
+  };
+}
 
-// Get Universal Proxy available models
-app.get('/api/universal/models', async (req, res) => {
-  try {
-    const models = await universalManager.getUniversalModels();
-    res.json(models);
-  } catch (error) {
-    console.error('Universal models error:', error);
-    res.status(500).json({ error: 'Failed to get universal models' });
-  }
-});
-
-// Save cookies for Gemini or Claude
-app.post('/api/universal/cookies/:service', async (req, res) => {
-  try {
-    const { cookies } = req.body;
-    const result = await universalManager.saveCookies(req.params.service, cookies);
-    res.json(result);
-  } catch (error) {
-    console.error('Save cookies error:', error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// Restart Gemini, Claude, or Panel proxy
-app.post('/api/universal/restart/:service', async (req, res) => {
-  try {
-    const result = await universalManager.restartProxy(req.params.service);
-    res.json(result);
-  } catch (error) {
-    console.error('Restart proxy error:', error);
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// Test proxy health
-app.post('/api/universal/test/:service', async (req, res) => {
-  try {
-    const result = await universalManager.testProxyHealth(req.params.service);
-    res.json(result);
-  } catch (error) {
-    console.error('Test health error:', error);
-    res.status(500).json({ success: false, response: error.message });
-  }
-});
-
-// Get proxy logs
-app.get('/api/universal/logs/:service', async (req, res) => {
-  try {
-    const service = req.params.service;
-    const lines = parseInt(req.query.lines, 10) || 60;
-    const ON_WINDOWS = process.platform === 'win32';
-    const os = await import('os');
-    const logPath = ON_WINDOWS 
-      ? path.join(os.tmpdir(), service === 'gemini' ? 'gemini_proxy.log' : (service === 'claude' ? 'claude_proxy.log' : 'panel.log'))
-      : `/tmp/${service === 'gemini' ? 'gemini_proxy.log' : (service === 'claude' ? 'claude_proxy.log' : 'panel.log')}`;
-    
-    const logs = universalManager.readLogFile(logPath, lines);
-    res.json({ service, logs, exists: logs !== null });
-  } catch (error) {
-    console.error('Read logs error:', error);
-    res.status(500).json({ error: 'Failed to read logs' });
-  }
-});
-
-// ==========================================
-// GEMINI WEB2API (COOKIE PROXY VPS) ROUTES
-// ==========================================
-
-// Ping / Health Check to VPS Gemini Web2API
-app.post('/api/gemini-web2api/ping', async (req, res) => {
+// Fetch available models automatically from any OpenAI-compatible proxy (/models)
+app.post('/api/proxy/models', async (req, res) => {
   const { url, apiKey } = req.body || {};
-  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
-  const cleanBase = targetUrl.replace(/\/v1\/?$/, '');
-  
+  const resolved = resolveOpenAiProxyUrls(url);
+  if (!resolved) {
+    return res.status(400).json({ success: false, error: 'Proxy URL belum diisi.' });
+  }
+
+  const headers = { 'Accept': 'application/json' };
+  if (apiKey && apiKey.trim()) {
+    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  }
+
+  let lastError = 'Gagal mengambil daftar model.';
+  let lastStatus = 500;
+
+  for (const modelsUrl of resolved.modelsUrls) {
+    try {
+      const response = await fetch(modelsUrl, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(12000),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        const rawList = Array.isArray(data?.data)
+          ? data.data
+          : Array.isArray(data?.models)
+            ? data.models
+            : Array.isArray(data)
+              ? data
+              : [];
+
+        const modelList = Array.from(
+          new Set(
+            rawList
+              .map((m) => (typeof m === 'string' ? m : (m?.id || m?.name || m?.model || '')))
+              .map((id) => String(id).trim())
+              .filter(Boolean)
+          )
+        );
+
+        return res.json({ success: true, models: modelList, endpoint: modelsUrl });
+      } else {
+        lastStatus = response.status;
+        const errText = await response.text().catch(() => '');
+        lastError = `HTTP ${response.status}: ${errText.slice(0, 200) || response.statusText}`;
+      }
+    } catch (err) {
+      lastStatus = 500;
+      lastError = err.message;
+    }
+  }
+
+  res.status(lastStatus >= 400 && lastStatus < 600 ? lastStatus : 500).json({
+    success: false,
+    error: lastError,
+  });
+});
+
+// Test quick completion response on any OpenAI-compatible proxy
+app.post('/api/proxy/test', async (req, res) => {
+  const { url, apiKey, model } = req.body || {};
+  const resolved = resolveOpenAiProxyUrls(url);
+  if (!resolved) {
+    return res.json({ success: false, response: 'Proxy URL belum diisi.', latency: null });
+  }
+
+  const selectedModel = (model || '').trim();
+  if (!selectedModel) {
+    return res.json({ success: false, response: 'Nama model belum dipilih atau diisi.', latency: null });
+  }
+
   const startTime = Date.now();
   try {
-    const headers = {};
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
-
-    // Try root health check first
-    let response;
-    try {
-      response = await fetch(`${cleanBase}/`, {
-        method: 'GET',
-        headers: headers,
-        signal: AbortSignal.timeout(6000)
-      });
-    } catch (e) {
-      // Fallback to /v1/models if root returns 404 or fails
-      response = await fetch(`${cleanBase}/v1/models`, {
-        method: 'GET',
-        headers: headers,
-        signal: AbortSignal.timeout(6000)
-      });
+    const headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (apiKey && apiKey.trim()) {
+      headers['Authorization'] = `Bearer ${apiKey.trim()}`;
     }
+
+    const response = await fetch(resolved.chatUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: selectedModel,
+        messages: [{ role: 'user', content: 'Balas singkat "Koneksi Berhasil!" dalam 3 kata.' }],
+        max_tokens: 30,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
 
     const elapsed = Date.now() - startTime;
     if (response.ok) {
-      let data = {};
-      try { data = await response.json(); } catch (_) {}
-      res.json({
-        success: true,
-        latency: elapsed,
-        version: data.version || 'Online',
-        models: data.models || (data.data ? data.data.map(m => m.id) : [])
-      });
+      const data = await response.json();
+      const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || 'OK';
+      return res.json({ success: true, response: String(content).trim(), latency: elapsed });
     } else {
       const errText = await response.text().catch(() => '');
-      res.json({
+      return res.json({
         success: false,
+        response: `HTTP ${response.status}: ${errText.slice(0, 220) || response.statusText}`,
         latency: elapsed,
-        error: `HTTP ${response.status}: ${errText.slice(0, 150) || response.statusText}`
       });
     }
   } catch (err) {
-    res.json({
-      success: false,
-      latency: null,
-      error: `Koneksi gagal: ${err.message}`
-    });
-  }
-});
-
-// Fetch Available Models from VPS Gemini Web2API
-app.post('/api/gemini-web2api/models', async (req, res) => {
-  const { url, apiKey } = req.body || {};
-  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
-  if (!targetUrl.endsWith('/v1')) {
-    targetUrl = targetUrl + '/v1';
-  }
-
-  try {
-    const headers = {};
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
-
-    const response = await fetch(`${targetUrl}/models`, {
-      method: 'GET',
-      headers: headers,
-      signal: AbortSignal.timeout(8000)
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      let modelList = [];
-      if (Array.isArray(data.data)) {
-        modelList = data.data.map(m => (typeof m === 'string' ? m : m.id));
-      } else if (Array.isArray(data.models)) {
-        modelList = data.models.map(m => (typeof m === 'string' ? m : m.id));
-      }
-      res.json({ success: true, models: modelList });
-    } else {
-      const errText = await response.text().catch(() => '');
-      res.status(response.status).json({ success: false, error: `HTTP ${response.status}: ${errText.slice(0, 200)}` });
-    }
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// Test Quick Health Prompt on VPS
-app.post('/api/gemini-web2api/test', async (req, res) => {
-  const { url, apiKey, model } = req.body || {};
-  let targetUrl = (url || 'http://127.0.0.1:8083').trim().replace(/\/+$/, '');
-  let endpoint = targetUrl;
-  if (endpoint.endsWith('/chat/completions')) {
-    // already complete
-  } else if (endpoint.endsWith('/v1')) {
-    endpoint = `${endpoint}/chat/completions`;
-  } else {
-    endpoint = `${endpoint}/v1/chat/completions`;
-  }
-
-  const selectedModel = model || 'gemini-3.8-flash';
-  const startTime = Date.now();
-
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey.trim()}`;
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: headers,
-      body: JSON.stringify({
-        model: selectedModel,
-        messages: [{ role: 'user', content: 'Say "Gemini Web2API Connected!" in 5 words.' }],
-        max_tokens: 30
-      }),
-      signal: AbortSignal.timeout(20000)
-    });
-
-    const elapsed = Math.round((Date.now() - startTime) / 10) / 100;
-    if (response.ok) {
-      const data = await response.json();
-      const content = data.choices?.[0]?.message?.content || JSON.stringify(data);
-      res.json({ success: true, response: content.trim(), time: elapsed });
-    } else {
-      const errText = await response.text().catch(() => '');
-      res.json({ success: false, response: `HTTP ${response.status}: ${errText.slice(0, 200)}`, time: elapsed });
-    }
-  } catch (err) {
-    const elapsed = Math.round((Date.now() - startTime) / 10) / 100;
-    res.json({ success: false, response: `Gagal: ${err.message}`, time: elapsed });
+    const elapsed = Date.now() - startTime;
+    return res.json({ success: false, response: `Gagal terhubung: ${err.message}`, latency: elapsed });
   }
 });
 
@@ -1146,13 +1062,11 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     };
 
     let childProcess;
-    if (apiSettings && (apiSettings.aiEngine === 'gemini_cookie' || apiSettings.aiEngine === 'gemini_web2api')) {
-      const geminiCookieScript = path.join(__dirname, 'gemini_cookie_proxy.js');
-      childProcess = spawn('node', [geminiCookieScript]);
-    } else if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
-      const universalScript = path.join(__dirname, 'universal_proxy.js');
-      childProcess = spawn('node', [universalScript]);
-    } else if (apiSettings && apiSettings.aiEngine === '9router') {
+    const engine = apiSettings?.aiEngine;
+    if (engine === 'universal_proxy' || engine === 'gemini_cookie' || engine === 'gemini_web2api' || engine === 'universal' || engine === 'puter') {
+      const openaiProxyScript = path.join(__dirname, 'openai_proxy.js');
+      childProcess = spawn('node', [openaiProxyScript]);
+    } else if (engine === '9router') {
       const ninerouterScript = path.join(__dirname, 'ninerouter_proxy.js');
       childProcess = spawn('node', [ninerouterScript]);
     } else {
@@ -1487,13 +1401,11 @@ ATURAN MUTLAK:
     };
 
     let childProcess;
-    if (apiSettings && (apiSettings.aiEngine === 'gemini_cookie' || apiSettings.aiEngine === 'gemini_web2api')) {
-      const geminiCookieScript = path.join(__dirname, 'gemini_cookie_proxy.js');
-      childProcess = spawn('node', [geminiCookieScript]);
-    } else if (apiSettings && (apiSettings.aiEngine === 'universal' || apiSettings.aiEngine === 'puter')) {
-      const universalScript = path.join(__dirname, 'universal_proxy.js');
-      childProcess = spawn('node', [universalScript]);
-    } else if (apiSettings && apiSettings.aiEngine === '9router') {
+    const engine = apiSettings?.aiEngine;
+    if (engine === 'universal_proxy' || engine === 'gemini_cookie' || engine === 'gemini_web2api' || engine === 'universal' || engine === 'puter') {
+      const openaiProxyScript = path.join(__dirname, 'openai_proxy.js');
+      childProcess = spawn('node', [openaiProxyScript]);
+    } else if (engine === '9router') {
       const ninerouterScript = path.join(__dirname, 'ninerouter_proxy.js');
       childProcess = spawn('node', [ninerouterScript]);
     } else {
@@ -1611,7 +1523,5 @@ app.get(/.*/, (req, res) => {
 
 app.listen(port, '0.0.0.0', () => {
   console.log(`🚀 Backend Server running on http://0.0.0.0:${port}`);
-  // Check and auto-start Universal Proxy services if configured
-  universalManager.autoStartProxies();
 });
 // Nodemon trigger restart

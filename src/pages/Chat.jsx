@@ -65,6 +65,7 @@ const defaultSettings = {
   fontSize: 14,
   accent: '#7c3aed',
   showTokenCounter: true,
+  showStanceBadge: true,
 };
 
 const backgroundStyles = {
@@ -176,15 +177,20 @@ export default function Chat({ onNavigate, conversationData }) {
     }
   }, [conversationData?.id, conversationData?.affinity, conversationData?.currentMood, conversationData?.currentStance]);
 
-  const handleSaveAffinity = async (newAffinity, newMood) => {
+  const handleSaveAffinity = async (newAffinity, newMood, newStance) => {
     setAffinity(newAffinity);
     setCurrentMood(newMood);
+    if (newStance) setCurrentStance(newStance);
     if (conversationData?.id) {
       try {
         await fetch(`/api/conversations/${conversationData.id}/affinity`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ affinity: newAffinity, currentMood: newMood })
+          body: JSON.stringify({
+            affinity: newAffinity,
+            currentMood: newMood,
+            ...(newStance ? { currentStance: newStance } : {})
+          })
         });
         const saved = sessionStorage.getItem('chatbot_viewData');
         if (saved) {
@@ -192,6 +198,7 @@ export default function Chat({ onNavigate, conversationData }) {
           if (parsed.id === conversationData.id) {
             parsed.affinity = newAffinity;
             parsed.currentMood = newMood;
+            if (newStance) parsed.currentStance = newStance;
             sessionStorage.setItem('chatbot_viewData', JSON.stringify(parsed));
           }
         }
@@ -1022,133 +1029,136 @@ export default function Chat({ onNavigate, conversationData }) {
         <div className="chat-main__bg-orb chat-main__bg-orb--2" />
 
         {/* Top Header */}
-        <header className="chat-header">
-          <div className="chat-header__left">
-            <button
-              className="chat-header__action"
-              onClick={() => onNavigate('home')}
-              aria-label="Back to Home"
-              style={{ marginRight: '8px' }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="19" y1="12" x2="5" y2="12"></line>
-                <polyline points="12 19 5 12 12 5"></polyline>
-              </svg>
-            </button>
-            <button
-              className="chat-header__toggle"
-              id="btn-toggle-sidebar"
-              onClick={toggleLeftSidebar}
-              aria-label="Toggle sidebar"
-            >
-              <div className={`hamburger ${sidebarOpen ? 'hamburger--open' : ''}`}>
-                <span></span>
-                <span></span>
-                <span></span>
-              </div>
-            </button>
+        <div className="chat-header-wrap">
+          <header className="chat-header">
+            <div className="chat-header__left">
+              <button
+                className="chat-header__action chat-header__back"
+                onClick={() => onNavigate('home')}
+                aria-label="Back to Home"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="19" y1="12" x2="5" y2="12"></line>
+                  <polyline points="12 19 5 12 12 5"></polyline>
+                </svg>
+              </button>
+              <button
+                className="chat-header__toggle"
+                id="btn-toggle-sidebar"
+                onClick={toggleLeftSidebar}
+                aria-label="Toggle sidebar"
+              >
+                <div className={`hamburger ${sidebarOpen ? 'hamburger--open' : ''}`}>
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                </div>
+              </button>
 
-            <div className="chat-header__identity">
-              <div className="chat-header__avatar-wrap">
-                <img src={charAvatar} alt={charName} className="chat-header__avatar" />
-                <span className="chat-header__online-dot"></span>
-              </div>
-              <div className="chat-header__info">
-                <h1 className="chat-header__name">{charName}</h1>
-                <p className="chat-header__status">
-                  <span className="chat-header__status-pulse"></span>
-                  Online
-                </p>
+              <div className="chat-header__identity">
+                <div className="chat-header__avatar-wrap">
+                  <img src={charAvatar} alt={charName} className="chat-header__avatar" />
+                  <span className="chat-header__online-dot"></span>
+                </div>
+                <div className="chat-header__info">
+                  <h1 className="chat-header__name">{charName}</h1>
+                  <p className="chat-header__status">
+                    <span className="chat-header__status-pulse"></span>
+                    Online
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="chat-header__right">
-            {/* Affinity Heart Meter */}
-            <div
-              className="chat-header__affinity"
-              title={`Tingkat Afinitas: ${affinity}/100 (${getAffinityTier(affinity).label}) - Klik untuk ubah`}
-              onClick={() => setAffinityModalOpen(true)}
-              style={{ cursor: 'pointer' }}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" style={{ color: getAffinityTier(affinity).color, flexShrink: 0 }}>
-                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
-              </svg>
-              <div className="chat-header__affinity-track">
-                <div
-                  className="chat-header__affinity-fill"
-                  style={{
-                    width: `${affinity}%`,
-                    background: `linear-gradient(90deg, #7c3aed, ${getAffinityTier(affinity).color})`
-                  }}
-                />
-              </div>
-              <span className="chat-header__affinity-pct" style={{ color: getAffinityTier(affinity).color }}>
-                {affinity}%
-              </span>
-            </div>
-
-            {/* Current Mood Badge */}
-            {currentMood && MOOD_MAP[currentMood] && (
-              <span
-                className="chat-header__mood-badge"
-                title={`Suasana Hati: ${MOOD_MAP[currentMood].label} - Klik untuk ubah`}
+            <div className="chat-header__status-bar">
+              {/* Affinity Heart Meter */}
+              <div
+                className="chat-header__affinity"
+                title={`Tingkat Afinitas: ${affinity}/100 (${getAffinityTier(affinity).label}) - Klik untuk ubah`}
                 onClick={() => setAffinityModalOpen(true)}
-                style={{
-                  cursor: 'pointer',
-                  color: MOOD_MAP[currentMood].color,
-                  background: MOOD_MAP[currentMood].bg,
-                  border: `1px solid ${MOOD_MAP[currentMood].border}`
-                }}
+                style={{ cursor: 'pointer' }}
               >
-                <span>{MOOD_MAP[currentMood].emoji}</span>
-                <span className="chat-header__mood-label">{MOOD_MAP[currentMood].label}</span>
-              </span>
-            )}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" style={{ color: getAffinityTier(affinity).color, flexShrink: 0 }}>
+                  <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+                </svg>
+                <div className="chat-header__affinity-track">
+                  <div
+                    className="chat-header__affinity-fill"
+                    style={{
+                      width: `${affinity}%`,
+                      background: `linear-gradient(90deg, #7c3aed, ${getAffinityTier(affinity).color})`
+                    }}
+                  />
+                </div>
+                <span className="chat-header__affinity-pct" style={{ color: getAffinityTier(affinity).color }}>
+                  {affinity}%
+                </span>
+              </div>
 
-            {/* Current Stance / Free Will Badge (shown when not willing) */}
-            {currentStance && currentStance !== 'willing' && STANCE_MAP[currentStance] && (
-              <span
-                className="chat-header__mood-badge"
-                title={`Sikap Kehendak: ${STANCE_MAP[currentStance].label} — Klik untuk coba bujuk / lempar Dadu D20`}
-                onClick={() => setIsDiceModalOpen(true)}
-                style={{
-                  cursor: 'pointer',
-                  color: STANCE_MAP[currentStance].color,
-                  background: STANCE_MAP[currentStance].bg,
-                  border: `1px solid ${STANCE_MAP[currentStance].border}`
-                }}
+              {/* Current Mood Badge */}
+              {currentMood && MOOD_MAP[currentMood] && (
+                <span
+                  className="chat-header__mood-badge"
+                  title={`Suasana Hati: ${MOOD_MAP[currentMood].label} - Klik untuk ubah`}
+                  onClick={() => setAffinityModalOpen(true)}
+                  style={{
+                    cursor: 'pointer',
+                    color: MOOD_MAP[currentMood].color,
+                    background: MOOD_MAP[currentMood].bg,
+                    border: `1px solid ${MOOD_MAP[currentMood].border}`
+                  }}
+                >
+                  <span>{MOOD_MAP[currentMood].emoji}</span>
+                  <span className="chat-header__mood-label">{MOOD_MAP[currentMood].label}</span>
+                </span>
+              )}
+
+              {/* Current Stance / Free Will Badge (shown when not willing & enabled in settings) */}
+              {settings.showStanceBadge !== false && currentStance && currentStance !== 'willing' && STANCE_MAP[currentStance] && (
+                <span
+                  className="chat-header__mood-badge chat-header__stance-badge"
+                  title={`Sikap Kehendak: ${STANCE_MAP[currentStance].label} — Klik untuk coba bujuk / lempar Dadu D20`}
+                  onClick={() => setIsDiceModalOpen(true)}
+                  style={{
+                    cursor: 'pointer',
+                    color: STANCE_MAP[currentStance].color,
+                    background: STANCE_MAP[currentStance].bg,
+                    border: `1px solid ${STANCE_MAP[currentStance].border}`
+                  }}
+                >
+                  <span>{STANCE_MAP[currentStance].emoji}</span>
+                  <span className="chat-header__stance-label">{STANCE_MAP[currentStance].label}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="chat-header__actions">
+              <button 
+                className="chat-header__action" 
+                id="btn-time" 
+                aria-label="Waktu Roleplay"
+                onClick={() => setTimeModalOpen(true)}
+                title="Atur Waktu & Tanggal"
               >
-                <span>{STANCE_MAP[currentStance].emoji}</span>
-                <span className="chat-header__mood-label">{STANCE_MAP[currentStance].label}</span>
-              </span>
-            )}
-
-            <button 
-              className="chat-header__action" 
-              id="btn-time" 
-              aria-label="Waktu Roleplay"
-              onClick={() => setTimeModalOpen(true)}
-              title="Atur Waktu & Tanggal"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <polyline points="12 6 12 12 16 14"></polyline>
-              </svg>
-            </button>
-            <button
-              className="chat-header__action"
-              id="btn-open-rsidebar"
-              aria-label="Character settings"
-              onClick={toggleRightSidebar}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-              </svg>
-            </button>
-          </div>
-        </header>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <polyline points="12 6 12 12 16 14"></polyline>
+                </svg>
+              </button>
+              <button
+                className="chat-header__action"
+                id="btn-open-rsidebar"
+                aria-label="Character settings"
+                onClick={toggleRightSidebar}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="3"/>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+              </button>
+            </div>
+          </header>
+        </div>
 
         {/* Messages */}
         <div className="chat-messages" id="chat-messages">
@@ -1335,6 +1345,7 @@ export default function Chat({ onNavigate, conversationData }) {
         onClose={() => setAffinityModalOpen(false)}
         currentAffinity={affinity}
         currentMood={currentMood}
+        currentStance={currentStance}
         charName={charName}
         onSave={handleSaveAffinity}
       />
