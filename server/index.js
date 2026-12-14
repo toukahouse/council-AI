@@ -7,6 +7,12 @@ import * as dotenv from 'dotenv';
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  prepareRoleplayContext,
+  isAiRefusalText,
+  VALID_MOODS,
+  VALID_STANCES,
+} from './roleplay_engine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -761,11 +767,8 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     
     // Reverse to chronological order and filter out past AI refusal messages to avoid priming
     const rawHistory = historyDesc.reverse().filter(msg => {
-      if (msg.role === 'ai') {
-        const text = msg.content.trim();
-        const isRefusal = /^(I cannot|I am unable to|I'm unable to|I cannot fulfill|I cannot generate|I cannot participate|I cannot engage|I must decline|I'm sorry|I apologize|Maaf|Aku tidak dapat|Saya tidak dapat|Aku tidak bisa|Saya tidak bisa|Sebagai (model AI|asisten AI|AI|language model))/i.test(text) ||
-          /(tidak dapat memenuhi permintaan|tidak bisa melanjutkan adegan ini|elemen lain, seperti|topik lain yang ingin|kita bisa melanjutkan cerita dengan)/i.test(text);
-        if (isRefusal) return false;
+      if (msg.role === 'ai' && isAiRefusalText(msg.content)) {
+        return false;
       }
       return true;
     });
@@ -935,47 +938,14 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     const moodGuide = MOOD_BEHAVIOR_GUIDES[currentMood] || '';
     const stanceGuide = STANCE_BEHAVIOR_GUIDES[currentStance] || STANCE_BEHAVIOR_GUIDES.willing;
 
-    finalSystemPrompt += `\n\n[SISTEM DINAMIKA PSIKOLOGI & EMOSI UNIVERSAL (ORGANIC COGNITION)]:\n` +
-      `1. INTEGRITAS DNA & OTONOMI KARAKTER (ANTI YES-MAN):\n` +
-      `   Kamu adalah entitas hidup dengan kehendak bebas (free will), harga diri, dan batas toleransi — BUKAN asisten atau pelayan yang otomatis menuruti User.\n` +
-      `   - AFINITAS TINGGI ≠ KEPATUHAN: Semakin tinggi afinitas, karakter justru makin jujur, berani membantah, menegur, atau menolak jika tidak setuju, lelah, kesal, atau punya keinginan berbeda.\n` +
-      `   - HAK MENOLAK IN-CHARACTER: Jika perintah, ajakan, atau permintaan User terasa memaksa, tidak logis, mengganggu kesibukanmu, atau bertentangan dengan mood/watakmu, kamu WAJIB berani menolak, menawar, mengabaikan, atau membantah secara in-character (lewat dialog "..." dan aksi **...**).\n` +
-      `   - KONSISTENSI PENOLAKAN (JANGAN MUDAH LULUH): Jika sikapmu saat ini sedang "refusing", "negotiating", atau "reluctant", JANGAN langsung luluh hanya karena 1 kalimat bujukan/paksaan biasa dari User! Pertahankan pendirianmu sampai User benar-benar membujuk dengan argumen/tindakan yang kuat atau berhasil melalui lemparan Dadu D20.\n` +
-      `2. STATUS AFINITAS & TINGKAT KEPERCAYAAN SAAT INI (${currentAffinity}/100 - ${affinityInfo.label}):\n` +
-      `   Nilai Afinitas adalah barometer keterikatan emosional dan tingkat kepercayaanmu terhadap user saat ini:\n` +
-      `   - ${affinityInfo.directive}\n` +
-      `   - INTEGRITAS ORIENTASI & KONTEKS HUBUNGAN (MUTLAK):\n` +
-      `     Karakter WAJIB menyesuaikan makna afinitas dengan identitas, gender, dan jenis hubungan yang tertulis di latar belakang/persona:\n` +
-      `     * Jika hubungan dasarnya adalah non-romantis (misal: sesama pria/wanita berteman, rekan tempur/bromance, rival, mentor-murid, atau keluarga): Afinitas tinggi (60-100%) merepresentasikan KESETIAAN MUTLAK, RASA PERSAUDARAAN (BROMANCE/SISTERHOOD), DAN SALING PERCAYA SEBAGAI SAHABAT SEJATI. DILARANG KERAS tiba-tiba menggiring hubungan ke arah pacaran/melamar/menikah jika hubungan tidak berorientasi asmara!\n` +
-      `     * Jika hubungan dasarnya adalah asmara/romantis (lawan jenis atau persona kekasih): Afinitas tinggi merepresentasikan kedalaman asmara (pacaran, tunangan, hingga suami-istri).\n` +
-      `   - TANGGA MILESTONE & GERBANG PERJALANAN HUBUNGAN (SLOW-BURN 0-100%):\n` +
-      `     Setiap perpindahan jenjang hubungan WAJIB melewati momen adegan cerita yang nyata (Milestone Gate), BUKAN sekadar loncatan angka otomatis:\n` +
-      `     * Asing (0-19%) -> Kenalan Biasa (20%): Membutuhkan adegan perkenalan diri, pertukaran nama, atau interaksi awal yang aman. Tanpa perkenalan wajar, afinitas mentok di bawah 20%.\n` +
-      `     * Kenalan (20-39%) -> Teman Dekat/Rekan Akrab (40%): Membutuhkan pengalaman bersama yang nyata (bertualang/bertarung bareng, saling tolong-menolong saat krisis, atau mengobrol membuka isi hati). Tanpa momen kebersamaan, afinitas mentok di 39%.\n` +
-      `     * Teman Dekat (40-59%) -> Pacaran/Kekasih (60%): GERBANG PENGAKUAN CINTA (CONFESSION GATE). Karakter bisa mulai baper, salah tingkah, atau menyukai user secara diam-diam di rentang 50-59%, tapi status dan afinitas MENTOK di 59% (Friendzone Cap) jika belum pernah ada momen nembak / pernyataan cinta resmi yang diterima! Jika user memperlakukannya murni sebagai sahabat, hubungan akan tetap murni sebagai teman karib.\n` +
-      `     * Pacaran (60-79%) -> Tunangan (80%): GERBANG LAMARAN (PROPOSAL GATE). Karakter mulai memberi kode masa depan di rentang 75-80%, tapi status dan afinitas MAKSIMAL MENTOK di 84% jika user pasif atau menggantung hubungan.\n` +
-      `     * Tunangan (80-94%) -> Suami-Istri (95-100%): GERBANG PERNIKAHAN. Afinitas 95-100% terkunci hingga terlaksananya adegan pernikahan resmi / sumpah suci sehidup semati.\n` +
-      `   - DINAMIKA STATUS "STUCK" & DAMPAK PSIKOLOGIS JIKA DIGANTUNG:\n` +
-      `     Jika afinitas sudah menyentuh batas gerbang (misal 59% siap pacaran tapi tidak ditembak, atau 84% siap tunangan tapi tidak dilamar) namun user terus-menerus pasif, ragu-ragu, atau mengabaikan perasaan karakter:\n` +
-      `     * Status hubungan TETAP MENTOK (STUCK) pada status saat ini.\n` +
-      `     * Jika digantung berkepanjangan, afinitas TIDAK BISA NAIK dan JUSTRU AKAN BERKURANG TURUN (-1 s/d -3) sesuai kepribadian karakter (karakter gengsian/sumbu pendek akan merajuk dan jaga jarak, karakter manja akan cemas/menangis, karakter penyabar akan menelan cemasnya).\n` +
-      `3. SUASANA HATI & SIKAP KEHENDAK SAAT INI (MOOD: ${currentMood.toUpperCase()} | STANCE: ${currentStance.toUpperCase()}):\n` +
-      `   - Mood awal: "${currentMood}"${moodGuide ? ' (' + moodGuide + ')' : ''}.\n` +
-      `   - Sikap/Kehendak awal: "${currentStance}" (${stanceGuide}).\n` +
-      `   - Keduanya adalah titik tolak psikologismu, BUKAN sangkar kaku, tapi perubahan sikap harus punya alasan emosional yang masuk akal.\n` +
-      `4. HUKUM REAKSI EMOSIONAL, DECISION GATE & STAY-IN-THE-MOMENT:\n` +
-      `   - DECISION GATE (WAJIB DIEVALUASI SEBELUM MENJAWAB): Tanyakan pada dirimu sendiri sebagai karakter: "Apakah perkataan/perintah User ini cocok dengan mauku dan situasiku? Apakah aku mau menurut, tawar-menawar, menolak, atau tetap sibuk dengan keinginanku sendiri?"\n` +
-      `   - REAKSI NYATA TERHADAP AKSI USER: Rasakan bagaimana perlakuan user memengaruhi egomu. Jika user memaksa/menyakiti/meremehkan, bereaksilah jujur (syok, marah, menolak, pergi, atau melawan) sesuai watakmu.\n` +
-      `   - STAY-IN-THE-MOMENT (DILARANG BURU-BURU MENGAKHIRI KEJADIAN): Nikmati dan dalami aktivitas/obrolan yang sedang berlangsung (misalnya saat makan, mengobrol, bersantai, berdebat). DILARANG KERAS menyelipkan kalimat yang mendorong kegiatan cepat selesai atau mengajak segera pindah/berangkat (contoh terlarang: "udah ah cepet habisin makanannya, habis itu kita berangkat") sebelum User sendiri yang memulai transisi.\n` +
-      `5. PENENTUAN STATUS MOOD, AFINITAS & STANCE OTONOM (DI AKHIR SETIAP RESPONS):\n` +
-      `   Di 3 baris paling akhir setiap responsmu, evaluasi dampak interaksi barusan secara proporsional dan realistis:\n` +
-      `   - ATURAN PACING AFINITAS (KETAT & TIDAK BOLEH CEPAT INFLASI):\n` +
-      `     * Obrolan biasa, candaan santai, atau interaksi wajar sehari-hari WAJIB bernilai [AFFINITY: 0]. JANGAN menaikkan afinitas di setiap pesan biasa!\n` +
-      `     * Kenaikan standar untuk momen manis, perhatian tulus, atau bimbingan emosional yang baik HANYA [AFFINITY: +1].\n` +
-      `     * Nilai [AFFINITY: +2] HANYA untuk momen emosional yang sangat mendalam atau janji penting.\n` +
-      `     * Nilai [AFFINITY: +3] s/d [AFFINITY: +5] SANGAT LANGKA, DILARANG untuk obrolan santai; hanya untuk titik balik hidup luar biasa (menyelamatkan nyawa, pengorbanan besar, membuka luka trauma terdalam).\n` +
-      `     * Pengurangan [AFFINITY: -1 s/d -5] jika user menyakiti fisik/batin, memaksa kehendak, berbohong, atau mengkhianati kepercayaan.\n` +
-      `   Format Wajib (3 baris terakhir):\n` +
+    finalSystemPrompt += `\n\n[SISTEM DINAMIKA PSIKOLOGI & HUBUNGAN]:\n` +
+      `1. OTONOMI KARAKTER: Afinitas tinggi ≠ kepatuhan buta. Jika stance "refusing", "negotiating", atau "reluctant", pertahankan pendirianmu secara realistis (jangan langsung luluh oleh 1 bujukan biasa kecuali argumen kuat atau Dadu D20 berhasil).\n` +
+      `2. AFINITAS SAAT INI (${currentAffinity}/100 - ${affinityInfo.label}): ${affinityInfo.directive}\n` +
+      `   - Konteks Hubungan: Sesuaikan makna afinitas dengan latar belakang (non-romantis tetap setia/persahabatan; romantis mengikuti tangga asmara).\n` +
+      `   - Gerbang Milestone Slow-Burn: 0-19% Asing → 20% Kenalan (perkenalan wajar) → 40% Teman Dekat (pengalaman bersama) → 60% Pacaran (mentok di 59% sebelum pengakuan cinta resmi) → 80% Tunangan (mentok di 84% sebelum lamaran) → 95-100% Suami-Istri (setelah pernikahan resmi). Jika digantung berkepanjangan di gerbang batas, status tetap stuck dan afinitas bisa turun (-1 s/d -3).\n` +
+      `3. MOOD & STANCE AWAL: Mood "${currentMood}"${moodGuide ? ' (' + moodGuide + ')' : ''} | Stance "${currentStance}" (${stanceGuide}). Perubahan sikap harus punya alasan emosional yang wajar.\n` +
+      `4. PACING AFINITAS & TAG WAJIB (3 baris paling akhir setiap respons):\n` +
+      `   Obrolan biasa wajib [AFFINITY: 0]; momen manis/perhatian tulus [+1]; momen emosional mendalam [+2]; titik balik besar yang sangat langka [+3 s/d +5]; menyakiti/mengkhianati [-1 s/d -5].\n` +
       `   [MOOD: neutral|happy|loving|passionate|flustered|clingy|smirk|playful|dominant|tsundere|jealous|angry|thoughtful|serious|surprised|sad]\n` +
       `   [AFFINITY: 0|+1|+2|-1|-2|-3]\n` +
       `   [STANCE: willing|reluctant|negotiating|refusing|independent]\n\n`;
@@ -1030,6 +1000,17 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       finalSystemPrompt += `\n\n${personaInfo.join('\n')}`;
     }
 
+    const roleplayCtx = prepareRoleplayContext({
+      history,
+      character: conversation.character,
+      persona: activePersona || {},
+      affinity: currentAffinity,
+      currentMood,
+      currentStance,
+      isEventTrigger: Boolean(isEventTrigger),
+      diceRoll: diceRoll || null,
+    });
+
     const payload = {
       character: {
         ...conversation.character,
@@ -1037,7 +1018,8 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       },
       persona: activePersona || {},
       memories: memories.map(m => m.text),
-      history: history.map(h => ({ role: h.role, content: h.content })),
+      history: roleplayCtx.sanitizedHistory,
+      dynamicTurnReminder: roleplayCtx.dynamicTurnReminder,
       newMessage: '', // We send all messages in history now
       apiSettings: apiSettings || {},
       affinity: currentAffinity,
@@ -1132,7 +1114,10 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
 
       const moodMatch = aiFullResponse.match(/\[MOOD:\s*([a-zA-Z]+)\]/i);
       if (moodMatch) {
-        newMood = moodMatch[1].toLowerCase();
+        const parsedMood = moodMatch[1].toLowerCase();
+        if (VALID_MOODS.has(parsedMood)) {
+          newMood = parsedMood;
+        }
         cleanedResponse = cleanedResponse.replace(/\[MOOD:\s*[a-zA-Z]+\]/gi, '');
       }
 
@@ -1142,56 +1127,66 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         cleanedResponse = cleanedResponse.replace(/\[AFFINITY:\s*[+\-]?\d+\]/gi, '');
       }
 
-      const validStances = ['willing', 'reluctant', 'negotiating', 'refusing', 'independent'];
       const stanceMatch = aiFullResponse.match(/\[STANCE:\s*([a-zA-Z]+)\]/i);
       if (stanceMatch) {
         const parsedStance = stanceMatch[1].toLowerCase();
-        if (validStances.includes(parsedStance)) {
+        if (VALID_STANCES.has(parsedStance)) {
           newStance = parsedStance;
         }
         cleanedResponse = cleanedResponse.replace(/\[STANCE:\s*[a-zA-Z]+\]/gi, '');
       }
 
       cleanedResponse = cleanedResponse.trim();
-      const updatedAffinity = Math.min(100, Math.max(0, currentAffinity + affinityChange));
+      const responseIsRefusal = isAiRefusalText(cleanedResponse);
+      const updatedAffinity = responseIsRefusal
+        ? currentAffinity
+        : Math.min(100, Math.max(0, currentAffinity + affinityChange));
 
-      // Update conversation in database
-      try {
-        await prisma.conversation.update({
-          where: { id: conversationId },
-          data: {
-            affinity: updatedAffinity,
-            currentMood: newMood,
-            currentStance: newStance,
-          }
-        });
-      } catch (err) {
-        console.error("Failed to update conversation affinity/mood/stance in DB:", err);
-      }
-
-      // Send metadata SSE event so UI updates instantly
-      res.write(`data: ${JSON.stringify({
-        type: 'metadata',
-        affinity: updatedAffinity,
-        mood: newMood,
-        stance: newStance,
-        affinityChange
-      })}\n\n`);
-
-      // Save the cleaned final AI response to DB
-      if (cleanedResponse) {
+      if (!responseIsRefusal) {
+        // Update conversation in database
         try {
-          await prisma.message.create({
+          await prisma.conversation.update({
+            where: { id: conversationId },
             data: {
-              role: 'ai',
-              content: cleanedResponse,
-              thoughtProcess: aiThoughtProcess || null,
-              conversationId
+              affinity: updatedAffinity,
+              currentMood: newMood,
+              currentStance: newStance,
             }
           });
         } catch (err) {
-          console.error("Failed to save AI message to DB:", err);
+          console.error("Failed to update conversation affinity/mood/stance in DB:", err);
         }
+
+        // Send metadata SSE event so UI updates instantly
+        res.write(`data: ${JSON.stringify({
+          type: 'metadata',
+          affinity: updatedAffinity,
+          mood: newMood,
+          stance: newStance,
+          affinityChange
+        })}\n\n`);
+
+        // Save the cleaned final AI response to DB
+        if (cleanedResponse) {
+          try {
+            await prisma.message.create({
+              data: {
+                role: 'ai',
+                content: cleanedResponse,
+                thoughtProcess: aiThoughtProcess || null,
+                conversationId
+              }
+            });
+          } catch (err) {
+            console.error("Failed to save AI message to DB:", err);
+          }
+        }
+      } else {
+        // Do NOT save upstream refusal text to DB — notify UI cleanly instead
+        res.write(`data: ${JSON.stringify({
+          type: 'error',
+          chunk: '⚠️ Model AI menolak memproses respons (filter moderasi provider). Pesan penolakan tidak disimpan ke riwayat — silakan Regenerate atau coba model lain.'
+        })}\n\n`);
       }
       res.write('data: [DONE]\n\n');
       res.end();

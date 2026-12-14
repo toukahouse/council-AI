@@ -251,6 +251,7 @@ export default function Chat({ onNavigate, conversationData }) {
   const [isSummarizing, setIsSummarizing] = useState(false);
   const lastSummarizedCount = useRef(0);
   const [toastMessage, setToastMessage] = useState(null);
+  const toastTimerRef = useRef(null);
   const [memories, setMemories] = useState([]);
   const [npcs, setNpcs] = useState([]);
 
@@ -320,9 +321,14 @@ export default function Chat({ onNavigate, conversationData }) {
     return { historyLimit: 30, contextWindowLimit: 32768 };
   }, [apiSettingsOpen]);
 
-  const showToast = (message, type = 'success') => {
+  const showToast = (message, type = 'success', duration) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastMessage({ message, type });
-    setTimeout(() => setToastMessage(null), 3000);
+    const ms = duration ?? (type === 'error' ? 7000 : 3500);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, ms);
   };
 
   // Save settings when changed
@@ -615,7 +621,30 @@ export default function Chat({ onNavigate, conversationData }) {
     const decoder = new TextDecoder();
     let aiText = '';
     let aiThought = '';
+    let streamError = '';
     let sseBuffer = '';
+
+    const handleParsedEvent = (parsed) => {
+      if (parsed.type === 'thought') {
+        aiThought += parsed.chunk;
+        setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, thoughtProcess: aiThought } : m));
+      } else if (parsed.type === 'text') {
+        aiText += (parsed.chunk || '');
+        setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, content: aiText, isThinking: false } : m));
+      } else if (parsed.type === 'metadata') {
+        if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
+        if (parsed.mood) setCurrentMood(parsed.mood);
+        if (parsed.stance) setCurrentStance(parsed.stance);
+        setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
+      } else if (parsed.type === 'error' || parsed.error) {
+        const errText = parsed.chunk || parsed.error || 'Terjadi kesalahan saat menerima respons AI.';
+        console.error("AI stream error:", errText);
+        if (!streamError) {
+          streamError = errText;
+          showToast(errText, 'error', 7500);
+        }
+      }
+    };
     
     try {
       while (true) {
@@ -623,34 +652,23 @@ export default function Chat({ onNavigate, conversationData }) {
         if (done) {
           // Flush any remaining buffered line
           if (sseBuffer.trim()) {
-            const lines = [sseBuffer];
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (trimmed.startsWith('data: ')) {
-                const dataStr = trimmed.substring(6).trim();
-                if (dataStr && dataStr !== '[DONE]') {
-                  try {
-                    const parsed = JSON.parse(dataStr);
-                    if (parsed.type === 'thought') {
-                      aiThought += parsed.chunk;
-                      setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, thoughtProcess: aiThought } : m));
-                    } else if (parsed.type === 'text') {
-                      aiText += (parsed.chunk || '');
-                      setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, content: aiText, isThinking: false } : m));
-                    } else if (parsed.type === 'metadata') {
-                      if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
-                      if (parsed.mood) setCurrentMood(parsed.mood);
-                      if (parsed.stance) setCurrentStance(parsed.stance);
-                      setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
-                    }
-                  } catch (e) {
-                    // ignore
-                  }
+            const trimmed = sseBuffer.trim();
+            if (trimmed.startsWith('data: ')) {
+              const dataStr = trimmed.substring(6).trim();
+              if (dataStr && dataStr !== '[DONE]') {
+                try {
+                  handleParsedEvent(JSON.parse(dataStr));
+                } catch (e) {
+                  // ignore
                 }
               }
             }
           }
-          setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, isThinking: false, isGenerating: false, endTime: Date.now() } : m));
+          if (!aiText.trim() && streamError) {
+            setMessages((prev) => prev.filter(m => m.id !== aiMsgId));
+          } else {
+            setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, isThinking: false, isGenerating: false, endTime: Date.now() } : m));
+          }
           setAbortController(null);
           break;
         }
@@ -672,21 +690,7 @@ export default function Chat({ onNavigate, conversationData }) {
             }
             if (dataStr) {
               try {
-                const parsed = JSON.parse(dataStr);
-                if (parsed.type === 'thought') {
-                  aiThought += parsed.chunk;
-                  setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, thoughtProcess: aiThought } : m));
-                } else if (parsed.type === 'text') {
-                  aiText += (parsed.chunk || '');
-                  setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, content: aiText, isThinking: false } : m));
-                } else if (parsed.type === 'metadata') {
-                  if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
-                  if (parsed.mood) setCurrentMood(parsed.mood);
-                  if (parsed.stance) setCurrentStance(parsed.stance);
-                  setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
-                } else if (parsed.type === 'error') {
-                  console.error("AI stream error:", parsed.chunk);
-                }
+                handleParsedEvent(JSON.parse(dataStr));
               } catch (e) {
                 // ignore
               }
@@ -700,6 +704,7 @@ export default function Chat({ onNavigate, conversationData }) {
         setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, isThinking: false, isGenerating: false, endTime: Date.now() } : m));
       } else {
         console.error("Stream reading error:", err);
+        showToast(`Koneksi stream terputus: ${err.message}`, 'error', 6500);
       }
       setAbortController(null);
       setIsTyping(false);
@@ -788,6 +793,7 @@ export default function Chat({ onNavigate, conversationData }) {
       if (err.name !== 'AbortError') {
         console.error("Error during streaming:", err);
         setMessages((prev) => prev.filter((m) => m.id !== aiMsgId));
+        showToast(`Gagal mengirim pesan ke AI: ${err.message}`, 'error', 6500);
       }
       setIsTyping(false);
       setAbortController(null);
@@ -856,6 +862,7 @@ export default function Chat({ onNavigate, conversationData }) {
       if (err.name !== 'AbortError') {
         console.error("Error during streaming:", err);
         setMessages((prev) => prev.filter((m) => m.id !== aiMsgId));
+        showToast(`Gagal mengirim pesan ke AI: ${err.message}`, 'error', 6500);
       }
       setIsTyping(false);
       setAbortController(null);
@@ -1351,29 +1358,37 @@ export default function Chat({ onNavigate, conversationData }) {
       />
 
     {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          background: toastMessage.type === 'error' ? '#e11d48' : '#10b981',
-          color: '#fff',
-          padding: '10px 20px',
-          borderRadius: '8px',
-          boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-          zIndex: 9999,
-          fontWeight: 500,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          animation: 'fadeInDown 0.3s ease-out'
-        }}>
+        <div
+          onClick={() => setToastMessage(null)}
+          title="Klik untuk menutup"
+          style={{
+            position: 'fixed',
+            top: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: toastMessage.type === 'error' ? '#e11d48' : '#10b981',
+            color: '#fff',
+            padding: '10px 18px',
+            borderRadius: '10px',
+            boxShadow: '0 6px 20px rgba(0,0,0,0.4)',
+            zIndex: 9999,
+            fontWeight: 500,
+            fontSize: '13.5px',
+            lineHeight: 1.45,
+            maxWidth: 'min(92vw, 560px)',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            animation: 'fadeInDown 0.3s ease-out'
+          }}
+        >
           {toastMessage.type === 'success' ? (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <svg width="18" height="18" style={{ flexShrink: 0 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
           ) : (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+            <svg width="18" height="18" style={{ flexShrink: 0 }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
           )}
-          {toastMessage.message}
+          <span>{toastMessage.message}</span>
         </div>
       )}
 
