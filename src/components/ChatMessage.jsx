@@ -63,7 +63,13 @@ const ChatMessageComponent = ({ message, seqId, isTyping, animate, charName, cha
   const formatContent = (text) => {
     if (!text) return { __html: '' };
 
-    let clean = text;
+    // Strip hidden system metadata tags so they never flash while streaming
+    let clean = text
+      .replace(/\[(?:MOOD|STANCE):\s*[a-zA-Z_]+\]/gi, '')
+      .replace(/\[(?:BEAT|TAHAP)[\s:_]+[a-zA-Z_]+\]/gi, '')
+      .replace(/\[AFFINITY:\s*[+\-]?\d+\]/gi, '')
+      .replace(/\[DIRECTOR[\s:_]+DONE\]/gi, '')
+      .trim();
 
     // 1. Pre-processing: auto-separate dialogue quotes accidentally trapped inside **...**
     // e.g. **"Halo" sambil tersenyum** -> "Halo" **sambil tersenyum**

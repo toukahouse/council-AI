@@ -57,10 +57,11 @@ model Conversation {
   scenarios    Scenario[]
   roleplayTime String?   @default("12:00")
   roleplayDate String?   @default("")
-  affinity     Int?      @default(20)
-  currentMood  String?   @default("neutral")
-  currentStance String?  @default("willing")
-  createdAt    DateTime  @default(now())
+  affinity       Int?      @default(20)
+  currentMood    String?   @default("neutral")
+  currentStance  String?   @default("willing")
+  directorScript String?
+  createdAt      DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 }
 

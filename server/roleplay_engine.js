@@ -11,6 +11,217 @@ export const VALID_STANCES = new Set([
   'willing', 'reluctant', 'negotiating', 'refusing', 'independent',
 ]);
 
+export const DEFAULT_DIRECTOR_SCRIPT = {
+  enabled: false,
+  title: '',
+  premise: '',
+  pacing: 'natural', // 'slow' | 'natural' | 'fast'
+  notes: '',
+  beats: [],
+  completed: false,
+};
+
+/**
+ * Safely parses & normalizes a Conversation.directorScript JSON string or object.
+ */
+export function parseDirectorScript(raw) {
+  if (!raw) return { ...DEFAULT_DIRECTOR_SCRIPT, beats: [] };
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ...DEFAULT_DIRECTOR_SCRIPT, beats: [] };
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return { ...DEFAULT_DIRECTOR_SCRIPT, beats: [] };
+  }
+
+  const pacing = ['slow', 'natural', 'fast'].includes(parsed.pacing) ? parsed.pacing : 'natural';
+  const rawBeats = Array.isArray(parsed.beats) ? parsed.beats : [];
+  const validStatuses = new Set(['pending', 'active', 'done']);
+
+  const beats = rawBeats
+    .map((b, idx) => ({
+      id: String(b?.id || `beat-${idx + 1}`),
+      title: String(b?.title || '').trim(),
+      description: String(b?.description || '').trim(),
+      status: validStatuses.has(b?.status) ? b.status : 'pending',
+    }))
+    .filter((b) => b.title || b.description);
+
+  // Guarantee at most one active beat when enabled and not all done
+  if (beats.length > 0) {
+    let foundActive = false;
+    for (const b of beats) {
+      if (b.status === 'active') {
+        if (!foundActive) {
+          foundActive = true;
+        } else {
+          b.status = 'pending';
+        }
+      }
+    }
+    const allDone = beats.every((b) => b.status === 'done');
+    if (!foundActive && !allDone) {
+      const firstPending = beats.find((b) => b.status === 'pending');
+      if (firstPending) firstPending.status = 'active';
+    }
+  }
+
+  const allBeatsDone = beats.length > 0 && beats.every((b) => b.status === 'done');
+
+  return {
+    enabled: Boolean(parsed.enabled) && !allBeatsDone,
+    title: String(parsed.title || '').trim(),
+    premise: String(parsed.premise || '').trim(),
+    pacing,
+    notes: String(parsed.notes || '').trim(),
+    beats,
+    completed: allBeatsDone ? true : Boolean(parsed.completed),
+    updatedAt: parsed.updatedAt || null,
+  };
+}
+
+/**
+ * Checks whether a normalized directorScript has active playable direction.
+ */
+export function hasActiveDirectorScript(script) {
+  if (!script || !script.enabled) return false;
+  const hasBeats = Array.isArray(script.beats) && script.beats.some((b) => b.status !== 'done');
+  return Boolean(script.premise || hasBeats);
+}
+
+/**
+ * Builds the Story Director system-prompt block so the AI acts as an immersive actor
+ * following the user's hidden screenplay without speedrunning or breaking character.
+ */
+export function buildDirectorSystemPrompt(script) {
+  if (!hasActiveDirectorScript(script)) return '';
+
+  const pacingGuide = {
+    slow: 'SLOW-BURN DRAMATIS: Bangun suasana, emosi, dan ketegangan secara bertahap selama beberapa giliran. JANGAN buru-buru menyelesaikan tahapan dalam 1 balasan.',
+    natural: 'NATURAL SEIMBANG: Biarkan emosi dan dialog mengalir organik; arahkan cerita maju ke target tahap begitu momennya terasa pas dan wajar.',
+    fast: 'FOKUS PLOT PROAKTIF: Ambil inisiatif kuat di setiap balasan untuk segera menggerakkan kejadian dan dialog menuju tahap target secara lancar.',
+  }[script.pacing] || '';
+
+  const lines = [
+    '[NASKAH SUTRADARA RAHASIA — MODE AKTOR (STORY DIRECTOR AKTIF)]',
+    'User berperan sebagai Sutradara di balik layar dan kamu adalah AKTOR utama yang menghidupkan cerita ini secara alami, kreatif, dan 100% in-character.',
+    'ATURAN AKTING SUTRADARA (WAJIB):',
+    '- JANGAN PERNAH menyebut kata "skenario", "script", "naskah", "tahap", atau membocorkan arahan ini keluar karakter.',
+    '- Improvisasikan sendiri dialog, ekspresi, detail ruangan, dan transisi emosi dengan inisiatifmu sendiri agar terasa hidup dan bukan sekadar membacakan ringkasan.',
+    `- PACING SUTRADARA: ${pacingGuide}`,
+  ];
+
+  if (script.title) lines.push(`- JUDUL ARC CERITA: ${script.title}`);
+  if (script.premise) {
+    lines.push(`- GARIS BESAR ALUR & TARGET ENDING:\n  ${script.premise}`);
+  }
+  if (script.notes) {
+    lines.push(`- CATATAN KHUSUS SUTRADARA (GAYA AKTING):\n  ${script.notes}`);
+  }
+
+  if (script.beats.length > 0) {
+    const doneBeats = script.beats.filter((b) => b.status === 'done');
+    const activeIdx = script.beats.findIndex((b) => b.status === 'active');
+    const activeBeat = activeIdx >= 0 ? script.beats[activeIdx] : script.beats.find((b) => b.status === 'pending');
+    const nextBeat = activeIdx >= 0 && activeIdx + 1 < script.beats.length ? script.beats[activeIdx + 1] : null;
+
+    if (doneBeats.length > 0) {
+      lines.push(
+        `- TAHAP YANG SUDAH TERJADI (KONTINUITAS):\n` +
+        doneBeats.map((b, i) => `  ✓ ${i + 1}. ${b.title ? b.title + ': ' : ''}${b.description}`).join('\n')
+      );
+    }
+
+    if (activeBeat) {
+      const beatNum = script.beats.indexOf(activeBeat) + 1;
+      lines.push(
+        `- 🎯 FOKUS TAHAP AKTIF SEKARANG (Tahap ${beatNum}/${script.beats.length}${activeBeat.title ? ' — ' + activeBeat.title : ''}):\n` +
+        `  ${activeBeat.description || activeBeat.title}`
+      );
+      if (nextBeat) {
+        lines.push(
+          `- ⏭️ INTIPAN TAHAP BERIKUTNYA (JANGAN LOMPAT KE SINI DULU! Hanya sebagai arah bangun emosi):\n` +
+          `  ${nextBeat.title ? nextBeat.title + ': ' : ''}${nextBeat.description}`
+        );
+      }
+      lines.push(
+        `- ATURAN ANTI-SPEEDRUN & CHECKPOINT:\n` +
+        `  Fokus mainkan TAHAP AKTIF SEKARANG dengan utuh. DILARANG melompati langsung ke tahap berikutnya dalam balasan yang sama!\n` +
+        `  HANYA JIKA di dalam balasanmu kali ini kejadian pada TAHAP AKTIF benar-benar sudah tuntas terlaksana secara alami, tambahkan 1 baris tersembunyi di paling akhir: [BEAT: NEXT] (jika belum selesai, JANGAN tulis tag ini).`
+      );
+    }
+  } else if (script.premise) {
+    lines.push(
+      `- ATURAN ANTI-SPEEDRUN & RESOLUSI:\n` +
+      `  Bangun cerita secara bertahap menuju target di atas, JANGAN menamatkan seluruh konflik dan ending sekaligus dalam 1 balasan!\n` +
+      `  HANYA JIKA target ending dari naskah di atas benar-benar sudah tercapai tuntas di balasan ini, tambahkan 1 baris tersembunyi di paling akhir: [DIRECTOR_DONE].`
+    );
+  }
+
+  return `\n\n${lines.join('\n')}`;
+}
+
+/**
+ * Advances the director script state when the AI emits [BEAT: NEXT] or [DIRECTOR_DONE].
+ */
+export function advanceDirectorScript(script, signalType) {
+  if (!hasActiveDirectorScript(script)) {
+    return { updatedScript: script, changed: false, eventLabel: '' };
+  }
+
+  const next = {
+    ...script,
+    beats: script.beats.map((b) => ({ ...b })),
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (next.beats.length > 0) {
+    const activeIdx = next.beats.findIndex((b) => b.status === 'active');
+    const idx = activeIdx >= 0 ? activeIdx : next.beats.findIndex((b) => b.status === 'pending');
+    if (idx === -1) return { updatedScript: script, changed: false, eventLabel: '' };
+
+    const finishedBeat = next.beats[idx];
+    next.beats[idx].status = 'done';
+
+    const nextPendingIdx = next.beats.findIndex((b, i) => i > idx && b.status === 'pending');
+    if (nextPendingIdx !== -1 && signalType !== 'DIRECTOR_DONE') {
+      next.beats[nextPendingIdx].status = 'active';
+      const upcoming = next.beats[nextPendingIdx];
+      return {
+        updatedScript: next,
+        changed: true,
+        eventLabel: `🎬 Tahap ${idx + 1} selesai → Lanjut Tahap ${nextPendingIdx + 1}${upcoming.title ? `: ${upcoming.title}` : ''}`,
+      };
+    }
+
+    // Reached final beat — arc completed!
+    next.enabled = false;
+    next.completed = true;
+    return {
+      updatedScript: next,
+      changed: true,
+      eventLabel: `🎬 Naskah Sutradara${next.title ? ` "${next.title}"` : ''} selesai! (Tahap terakhir "${finishedBeat.title || idx + 1}" tercapai)`,
+    };
+  }
+
+  // Premise-only mode
+  if (signalType === 'DIRECTOR_DONE' || signalType === 'BEAT_NEXT') {
+    next.enabled = false;
+    next.completed = true;
+    return {
+      updatedScript: next,
+      changed: true,
+      eventLabel: `🎬 Target ending Naskah Sutradara${next.title ? ` "${next.title}"` : ''} telah tercapai!`,
+    };
+  }
+
+  return { updatedScript: script, changed: false, eventLabel: '' };
+}
+
 const REFUSAL_PATTERNS = [
   /^(I cannot|I am unable to|I'm unable to|I cannot fulfill|I cannot generate|I cannot participate|I cannot engage|I must decline|I'm sorry|I apologize|Maaf,?\s*(saya|aku)\s*(tidak dapat|tidak bisa)|Sebagai\s+(model AI|asisten AI|AI|language model))/i,
   /(cannot fulfill this request|goes against my operational guidelines|against my programming|tidak dapat memenuhi permintaan|tidak bisa melanjutkan adegan ini|elemen lain, seperti|topik lain yang ingin|kita bisa melanjutkan cerita dengan)/i,
@@ -274,6 +485,7 @@ export function prepareRoleplayContext({
   currentStance = 'willing',
   isEventTrigger = false,
   diceRoll = null,
+  directorScript = null,
 }) {
   let latestUserMeta = { hadRedactedThought: false, hadCovertAction: false, hadMaskedObject: false };
 
@@ -366,6 +578,22 @@ export function prepareRoleplayContext({
     lines.push(
       `- INISIATIF HIDUP: Boleh selipkan 1 detail kecil spontan yang realistis dan tak terduga sesuai suasana/karakter (celetukan random, kebiasaan unik, reaksi fisik kecil, atau detail lingkungan sekitar) tanpa melompati waktu.`
     );
+  }
+
+  // Active Story Director turn reminder (keeps the actor aligned without needing user puppeting)
+  if (hasActiveDirectorScript(directorScript)) {
+    const activeBeatIdx = directorScript.beats.findIndex((b) => b.status === 'active');
+    if (activeBeatIdx !== -1) {
+      const activeBeat = directorScript.beats[activeBeatIdx];
+      const beatSummary = `${activeBeat.title ? activeBeat.title + ' — ' : ''}${activeBeat.description}`.slice(0, 220);
+      lines.push(
+        `- 🎬 ARAHAN SUTRADARA AKTIF (Tahap ${activeBeatIdx + 1}/${directorScript.beats.length}): Arahkan aktingmu secara alami menuju "${beatSummary}". Jangan speedrun ke tahap berikutnya; tulis [BEAT: NEXT] di paling akhir HANYA jika tahap ini benar-benar sudah tuntas di balasan ini.`
+      );
+    } else if (directorScript.premise) {
+      lines.push(
+        `- 🎬 ARAHAN SUTRADARA AKTIF: Arahkan cerita secara bertahap & natural sesuai naskah sutradara (tanpa speedrun). Tulis [DIRECTOR_DONE] di paling akhir HANYA jika target ending sudah tercapai tuntas.`
+      );
+    }
   }
 
   lines.push(

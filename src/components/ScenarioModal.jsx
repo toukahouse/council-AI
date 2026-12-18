@@ -1,10 +1,53 @@
 import { useState, useEffect } from 'react';
 import './ScenarioModal.css';
 
-export default function ScenarioModal({ isOpen, onClose, characterId, conversationId, roleplayDate, roleplayTime }) {
+const EMPTY_DIRECTOR_SCRIPT = {
+  enabled: false,
+  title: '',
+  premise: '',
+  pacing: 'natural',
+  notes: '',
+  beats: [],
+  completed: false,
+};
+
+const PACING_OPTIONS = [
+  { id: 'slow', icon: '🐢', label: 'Slow-Burn', desc: 'Emosi & drama dibangun pelan beberapa giliran' },
+  { id: 'natural', icon: '🎭', label: 'Natural', desc: 'Maju otomatis saat momen emosionalnya pas' },
+  { id: 'fast', icon: '⚡', label: 'Cepat', desc: 'AI lebih proaktif menggerakkan alur ke target' },
+];
+
+const createBeat = (overrides = {}) => ({
+  id: overrides.id || `beat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  title: overrides.title ?? '',
+  description: overrides.description ?? '',
+  status: overrides.status ?? 'pending',
+});
+
+export default function ScenarioModal({
+  isOpen,
+  onClose,
+  characterId,
+  conversationId,
+  charName,
+  roleplayDate,
+  roleplayTime,
+  initialTab = 'director',
+  onDirectorScriptChange,
+}) {
+  const [activeTab, setActiveTab] = useState(initialTab);
+
+  // Recap scenarios state
   const [scenarios, setScenarios] = useState([]);
-  const [loading, setLoading] = useState(false);
-  
+  const [loadingRecap, setLoadingRecap] = useState(false);
+
+  // Story Director script state
+  const [director, setDirector] = useState(EMPTY_DIRECTOR_SCRIPT);
+  const [loadingDirector, setLoadingDirector] = useState(false);
+  const [isGeneratingBeats, setIsGeneratingBeats] = useState(false);
+  const [beatCountChoice, setBeatCountChoice] = useState(4);
+  const [saving, setSaving] = useState(false);
+
   // Manual summarize states
   const [startId, setStartId] = useState('');
   const [endId, setEndId] = useState('');
@@ -12,28 +55,264 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
   const [toastMessage, setToastMessage] = useState(null);
 
   useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab || 'director');
+    }
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
     if (isOpen && conversationId) {
-      setLoading(true);
+      setLoadingRecap(true);
+      setLoadingDirector(true);
+
       fetch(`/api/conversations/${conversationId}/scenarios`)
-        .then(res => res.json())
-        .then(data => {
+        .then((res) => res.json())
+        .then((data) => {
           setScenarios(Array.isArray(data) ? data : []);
         })
-        .catch(err => console.error("Error fetching scenarios:", err))
-        .finally(() => setLoading(false));
+        .catch((err) => console.error('Error fetching scenarios:', err))
+        .finally(() => setLoadingRecap(false));
+
+      fetch(`/api/conversations/${conversationId}/director-script`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data && typeof data === 'object' && !data.error) {
+            setDirector({
+              ...EMPTY_DIRECTOR_SCRIPT,
+              ...data,
+              beats: Array.isArray(data.beats) ? data.beats : [],
+            });
+          } else {
+            setDirector(EMPTY_DIRECTOR_SCRIPT);
+          }
+        })
+        .catch((err) => console.error('Error fetching director script:', err))
+        .finally(() => setLoadingDirector(false));
     }
   }, [isOpen, conversationId]);
 
   const showToast = (message, type = 'success') => {
     setToastMessage({ message, type });
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3200);
   };
 
-  const handleAddScenario = () => {
-    setScenarios((prev) => [
+  // ==========================================
+  // STORY DIRECTOR HANDLERS
+  // ==========================================
+  const updateDirectorField = (field, value) => {
+    setDirector((prev) => ({
       ...prev,
-      { id: Date.now().toString(), text: '' },
-    ]);
+      [field]: value,
+      ...(field === 'enabled' && value ? { completed: false } : {}),
+    }));
+  };
+
+  const handleToggleEnabled = () => {
+    setDirector((prev) => {
+      const nextEnabled = !prev.enabled;
+      let nextBeats = prev.beats;
+      // If re-enabling a completed arc, rewind beats so Beat 1 is active again
+      if (nextEnabled && nextBeats.length > 0 && nextBeats.every((b) => b.status === 'done')) {
+        nextBeats = nextBeats.map((b, i) => ({ ...b, status: i === 0 ? 'active' : 'pending' }));
+      }
+      return {
+        ...prev,
+        enabled: nextEnabled,
+        completed: nextEnabled ? false : prev.completed,
+        beats: nextBeats,
+      };
+    });
+  };
+
+  const handleAddBeat = () => {
+    setDirector((prev) => {
+      const hasActiveOrPending = prev.beats.some((b) => b.status === 'active' || b.status === 'pending');
+      const newBeat = createBeat({
+        title: prev.beats.length === 0 ? 'Konflik Awal' : `Tahap ${prev.beats.length + 1}`,
+        description: '',
+        status: !hasActiveOrPending ? 'active' : 'pending',
+      });
+      return {
+        ...prev,
+        completed: false,
+        beats: [...prev.beats, newBeat],
+      };
+    });
+  };
+
+  const handleBeatChange = (beatId, field, value) => {
+    setDirector((prev) => ({
+      ...prev,
+      beats: prev.beats.map((b) => (b.id === beatId ? { ...b, [field]: value } : b)),
+    }));
+  };
+
+  const handleSetActiveBeat = (beatIndex) => {
+    setDirector((prev) => ({
+      ...prev,
+      completed: false,
+      beats: prev.beats.map((b, idx) => ({
+        ...b,
+        status: idx < beatIndex ? 'done' : idx === beatIndex ? 'active' : 'pending',
+      })),
+    }));
+  };
+
+  const handleToggleBeatDone = (beatIndex) => {
+    setDirector((prev) => {
+      const target = prev.beats[beatIndex];
+      if (!target) return prev;
+      if (target.status === 'done') {
+        // Re-activate this beat and set subsequent beats pending
+        return {
+          ...prev,
+          completed: false,
+          beats: prev.beats.map((b, idx) => ({
+            ...b,
+            status: idx < beatIndex ? 'done' : idx === beatIndex ? 'active' : 'pending',
+          })),
+        };
+      }
+      // Mark this beat done and promote next beat to active
+      const updated = prev.beats.map((b, idx) => {
+        if (idx <= beatIndex) return { ...b, status: 'done' };
+        if (idx === beatIndex + 1) return { ...b, status: 'active' };
+        return { ...b, status: 'pending' };
+      });
+      const allDone = updated.every((b) => b.status === 'done');
+      return {
+        ...prev,
+        beats: updated,
+        completed: allDone,
+        enabled: allDone ? false : prev.enabled,
+      };
+    });
+  };
+
+  const handleMoveBeat = (index, direction) => {
+    setDirector((prev) => {
+      const targetIdx = index + direction;
+      if (targetIdx < 0 || targetIdx >= prev.beats.length) return prev;
+      const copy = [...prev.beats];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(targetIdx, 0, moved);
+      return { ...prev, beats: copy };
+    });
+  };
+
+  const handleDeleteBeat = (beatId) => {
+    setDirector((prev) => {
+      const filtered = prev.beats.filter((b) => b.id !== beatId);
+      if (filtered.length > 0 && !filtered.some((b) => b.status === 'active') && !filtered.every((b) => b.status === 'done')) {
+        const firstPending = filtered.findIndex((b) => b.status === 'pending');
+        if (firstPending !== -1) {
+          filtered[firstPending] = { ...filtered[firstPending], status: 'active' };
+        }
+      }
+      return { ...prev, beats: filtered };
+    });
+  };
+
+  const handleResetArc = () => {
+    setDirector((prev) => ({
+      ...prev,
+      completed: false,
+      beats: prev.beats.map((b, idx) => ({
+        ...b,
+        status: idx === 0 ? 'active' : 'pending',
+      })),
+    }));
+    showToast('Progress tahapan di-reset ke Tahap 1.', 'success');
+  };
+
+  const handleClearDirector = () => {
+    setDirector(EMPTY_DIRECTOR_SCRIPT);
+  };
+
+  const handleGenerateBeats = async () => {
+    if (!conversationId) {
+      showToast('Percakapan belum dimulai.', 'error');
+      return;
+    }
+    if (!director.premise.trim()) {
+      showToast('Isi dulu kotak "Garis Besar Alur & Target Ending" di atas!', 'error');
+      return;
+    }
+
+    setIsGeneratingBeats(true);
+    try {
+      const savedSettings = localStorage.getItem('apiSettings');
+      const apiSettings = savedSettings ? JSON.parse(savedSettings) : {};
+
+      const res = await fetch(`/api/conversations/${conversationId}/director-script/generate-beats`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          premise: director.premise.trim(),
+          title: director.title.trim(),
+          notes: director.notes.trim(),
+          pacing: director.pacing,
+          beatCount: beatCountChoice,
+          apiSettings,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.beats) && data.beats.length > 0) {
+        setDirector((prev) => ({
+          ...prev,
+          enabled: true,
+          completed: false,
+          title: prev.title.trim() ? prev.title : (data.title || prev.title),
+          beats: data.beats,
+        }));
+        showToast(`✨ ${data.beats.length} tahapan otomatis berhasil dibuat! Klik Simpan untuk mengaktifkan.`, 'success');
+      } else {
+        showToast(data.error || 'Gagal menyusun tahapan otomatis.', 'error');
+      }
+    } catch (err) {
+      console.error('Error generating beats:', err);
+      showToast(`Gagal menghubungi server: ${err.message}`, 'error');
+    } finally {
+      setIsGeneratingBeats(false);
+    }
+  };
+
+  const handleLoadExample = () => {
+    const actor = charName || 'Karakter';
+    setDirector({
+      enabled: true,
+      title: `Konflik & Baikan — ${actor}`,
+      premise: `Setelah sempat bertengkar dan sama-sama gengsi, ending-nya ${actor} perlahan luluh saat menyendiri dan mengambil inisiatif untuk berbaikan secara natural.`,
+      pacing: 'natural',
+      notes: 'Jangan langsung luluh atau minta maaf di awal. Tunjukkan ego/gengsinya dulu, biarkan dialog dan emosinya mengalir apa adanya.',
+      completed: false,
+      beats: [
+        createBeat({
+          title: 'Konflik & Menyendiri',
+          description: `${actor} masih kesal, mempertahankan egonya, dan memilih menjauh atau menyendiri ke kamar terlebih dahulu.`,
+          status: 'active',
+        }),
+        createBeat({
+          title: 'Titik Balik (Kesepian)',
+          description: `Saat sendirian di kamar dan merasa sepi, ${actor} tanpa sadar membuka galeri HP lalu melihat foto-foto kenangan lama bersama User.`,
+          status: 'pending',
+        }),
+        createBeat({
+          title: 'Ending — Ego Turun & Baikan',
+          description: `Hati ${actor} perlahan luluh, egonya turun, lalu dia berinisiatif menghampiri atau menghubungi User duluan untuk baikan.`,
+          status: 'pending',
+        }),
+      ],
+    });
+    showToast('Contoh naskah dimuat — silakan edit sesuai ceritamu!', 'success');
+  };
+
+  // ==========================================
+  // RECAP SCENARIO HANDLERS
+  // ==========================================
+  const handleAddScenario = () => {
+    setScenarios((prev) => [...prev, { id: Date.now().toString(), text: '' }]);
   };
 
   const handleScenarioChange = (id) => (event) => {
@@ -47,25 +326,56 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
     setScenarios((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const handleDeleteAll = () => {
+  const handleDeleteAllScenarios = () => {
     setScenarios([]);
   };
 
   const handleSave = async () => {
     if (!conversationId) return;
+    setSaving(true);
     try {
-      const res = await fetch(`/api/conversations/${conversationId}/scenarios`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scenarios: scenarios.filter(s => s.text.trim()) })
-      });
-      if (res.ok) {
-        showToast('Skenario berhasil disimpan.', 'success');
-        setTimeout(() => onClose(), 1000);
+      const cleanedBeats = director.beats.filter((b) => b.title.trim() || b.description.trim());
+      const hasContent = Boolean(director.premise.trim() || cleanedBeats.length > 0);
+      const directorPayload = {
+        ...director,
+        enabled: director.enabled && hasContent,
+        beats: cleanedBeats,
+      };
+
+      const [dirRes, recRes] = await Promise.all([
+        fetch(`/api/conversations/${conversationId}/director-script`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(directorPayload),
+        }),
+        fetch(`/api/conversations/${conversationId}/scenarios`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scenarios: scenarios.filter((s) => s.text.trim()) }),
+        }),
+      ]);
+
+      if (dirRes.ok && recRes.ok) {
+        const savedDirector = await dirRes.json();
+        setDirector(savedDirector);
+        if (onDirectorScriptChange) {
+          onDirectorScriptChange(savedDirector);
+        }
+        showToast(
+          activeTab === 'director'
+            ? (savedDirector.enabled ? '🎬 Naskah Sutradara aktif & tersimpan!' : 'Naskah Sutradara berhasil disimpan.')
+            : 'Rekap cerita berhasil disimpan.',
+          'success'
+        );
+        setTimeout(() => onClose(), 850);
+      } else {
+        showToast('Gagal menyimpan perubahan.', 'error');
       }
     } catch (err) {
-      console.error("Error saving scenarios:", err);
-      showToast('Gagal menyimpan skenario.', 'error');
+      console.error('Error saving scenario/director:', err);
+      showToast('Terjadi kesalahan saat menyimpan.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -74,7 +384,6 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
       showToast('Mohon isi ID Awal dan ID Akhir', 'error');
       return;
     }
-    
     if (!conversationId) {
       showToast('Percakapan belum dimulai', 'error');
       return;
@@ -82,7 +391,6 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
 
     const sId = parseInt(startId, 10);
     const eId = parseInt(endId, 10);
-
     if (isNaN(sId) || isNaN(eId) || sId > eId || sId < 1) {
       showToast('Rentang ID tidak valid', 'error');
       return;
@@ -96,22 +404,18 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
       const res = await fetch(`/api/chat/${conversationId}/summarize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          startIndex: sId - 1, 
-          endIndex: eId - 1, 
+        body: JSON.stringify({
+          startIndex: sId - 1,
+          endIndex: eId - 1,
           apiSettings,
           dateContext: roleplayDate,
-          timeContext: roleplayTime
-        })
+          timeContext: roleplayTime,
+        }),
       });
 
       if (res.ok) {
         const result = await res.json();
-        // Add new summary to local state
-        setScenarios(prev => [
-          ...prev, 
-          { id: Date.now().toString(), text: result.summary }
-        ]);
+        setScenarios((prev) => [...prev, { id: Date.now().toString(), text: result.summary }]);
         showToast('Ringkasan manual berhasil dibuat!', 'success');
         setStartId('');
         setEndId('');
@@ -119,12 +423,15 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
         showToast('Gagal membuat ringkasan manual.', 'error');
       }
     } catch (err) {
-      console.error("Manual summarize error:", err);
+      console.error('Manual summarize error:', err);
       showToast('Terjadi kesalahan sistem.', 'error');
     } finally {
       setIsSummarizing(false);
     }
   };
+
+  const activeBeatIdx = director.beats.findIndex((b) => b.status === 'active');
+  const doneCount = director.beats.filter((b) => b.status === 'done').length;
 
   return (
     <>
@@ -139,37 +446,23 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
         aria-labelledby="scenario-modal-title"
       >
         <div className="scenario-modal__panel" onClick={(event) => event.stopPropagation()}>
-          
-          {/* Toast Notification inside modal */}
           {toastMessage && (
-            <div style={{
-              position: 'absolute',
-              top: '20px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              background: toastMessage.type === 'error' ? '#e11d48' : '#10b981',
-              color: '#fff',
-              padding: '8px 16px',
-              borderRadius: '8px',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-              zIndex: 999,
-              fontWeight: 500,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              fontSize: '13px',
-              animation: 'fadeInDown 0.3s ease-out'
-            }}>
+            <div className={`scenario-modal__toast ${toastMessage.type === 'error' ? 'scenario-modal__toast--error' : ''}`}>
               {toastMessage.message}
             </div>
           )}
 
+          {/* Header */}
           <div className="scenario-modal__header">
             <div>
-              <span className="scenario-modal__eyebrow">Skenario Saat Ini</span>
-              <h2 className="scenario-modal__title" id="scenario-modal-title">Alur Cerita Aktif</h2>
+              <span className="scenario-modal__eyebrow">Sutradara & Kontinuitas Cerita</span>
+              <h2 className="scenario-modal__title" id="scenario-modal-title">
+                {activeTab === 'director' ? 'Naskah Sutradara (Story Arc)' : 'Rekap Alur Cerita'}
+              </h2>
               <p className="scenario-modal__subtitle">
-                Catat kejadian penting dan alur cerita yang sedang berlangsung.
+                {activeTab === 'director'
+                  ? 'Tulis arah cerita & ending di balik layar — biar AI berakting mandiri tanpa perlu dikendalikan pakai **...** di chat.'
+                  : 'Catat dan ringkas kejadian yang sudah berlalu agar AI tidak melupakan alur cerita.'}
               </p>
             </div>
             <button className="scenario-modal__close" onClick={onClose} type="button" aria-label="Tutup">
@@ -180,114 +473,416 @@ export default function ScenarioModal({ isOpen, onClose, characterId, conversati
             </button>
           </div>
 
+          {/* Segmented Tab Switcher */}
+          <div className="scenario-modal__tabs">
+            <button
+              type="button"
+              className={`scenario-tab ${activeTab === 'director' ? 'scenario-tab--active' : ''}`}
+              onClick={() => setActiveTab('director')}
+            >
+              <span>🎬 Naskah Sutradara</span>
+              {director.enabled && <span className="scenario-tab__live-dot" title="Sutradara Sedang Aktif" />}
+            </button>
+            <button
+              type="button"
+              className={`scenario-tab ${activeTab === 'recap' ? 'scenario-tab--active' : ''}`}
+              onClick={() => setActiveTab('recap')}
+            >
+              <span>📜 Rekap Cerita</span>
+              {scenarios.length > 0 && <span className="scenario-tab__count">{scenarios.length}</span>}
+            </button>
+          </div>
+
+          {/* Body Content */}
           <div className="scenario-modal__content">
-            {/* Manual Summarize Section */}
-            <div style={{
-              background: 'rgba(16, 185, 129, 0.05)',
-              border: '1px solid rgba(16, 185, 129, 0.2)',
-              borderRadius: '8px',
-              padding: '16px',
-              marginBottom: '20px'
-            }}>
-              <h3 style={{ fontSize: '14px', margin: '0 0 12px 0', color: '#10b981' }}>Ringkas Manual Cerita</h3>
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end' }}>
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: 'block', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>ID Pesan Awal</label>
-                  <input 
-                    type="number" 
-                    value={startId} 
-                    onChange={e => setStartId(e.target.value)}
-                    style={{ width: '100%', padding: '8px', borderRadius: '6px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', fontSize: '14px' }}
-                    placeholder="Contoh: 1"
-                  />
-                </div>
-                <div style={{ flex: 1 }}>
-                  <label style={{ display: 'block', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>ID Pesan Akhir</label>
-                  <input 
-                    type="number" 
-                    value={endId} 
-                    onChange={e => setEndId(e.target.value)}
-                    style={{ width: '100%', padding: '8px', borderRadius: '6px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: 'var(--text-primary)', fontSize: '14px' }}
-                    placeholder="Contoh: 10"
-                  />
-                </div>
-                <button 
-                  onClick={handleManualSummarize}
-                  disabled={isSummarizing}
-                  style={{
-                    background: isSummarizing ? '#4b5563' : '#10b981',
-                    color: '#fff',
-                    border: 'none',
-                    padding: '8px 16px',
-                    borderRadius: '6px',
-                    fontWeight: 600,
-                    cursor: isSummarizing ? 'not-allowed' : 'pointer',
-                    height: '37px'
-                  }}
-                >
-                  {isSummarizing ? 'Meringkas...' : 'Ringkas'}
-                </button>
-              </div>
-            </div>
-
-            <div className="scenario-modal__toolbar">
-              <div className="scenario-modal__stat">Total skenario: {scenarios.length}</div>
-              <div className="scenario-modal__toolbar-actions">
-                <button className="scenario-modal__btn scenario-modal__btn--ghost" type="button" onClick={handleAddScenario}>
-                  Tambah Skenario
-                </button>
-                <button
-                  className="scenario-modal__btn scenario-modal__btn--danger"
-                  type="button"
-                  onClick={handleDeleteAll}
-                  disabled={!scenarios.length}
-                >
-                  Delete All
-                </button>
-              </div>
-            </div>
-
-            <div className="scenario-modal__list">
-              {loading ? (
-                <div className="scenario-modal__empty">Memuat skenario...</div>
-              ) : scenarios.length === 0 ? (
-                <div className="scenario-modal__empty">
-                  Belum ada skenario. Tambah dulu biar AI paham alur cerita.
-                </div>
+            {activeTab === 'director' ? (
+              loadingDirector ? (
+                <div className="scenario-modal__empty">Memuat Naskah Sutradara...</div>
               ) : (
-                scenarios.map((item, index) => (
-                  <div className="scenario-item" key={item.id}>
-                    <div className="scenario-item__header">
-                      <span className="scenario-item__label">Skenario {index + 1}</span>
+                <div className="director-body">
+                  {/* Top Control Banner */}
+                  <div className={`director-banner ${director.enabled ? 'director-banner--active' : ''}`}>
+                    <div className="director-banner__left">
                       <button
-                        className="scenario-item__delete"
                         type="button"
-                        onClick={() => handleDeleteScenario(item.id)}
+                        role="switch"
+                        aria-checked={director.enabled}
+                        className={`director-switch ${director.enabled ? 'director-switch--on' : ''}`}
+                        onClick={handleToggleEnabled}
                       >
-                        Hapus
+                        <span className="director-switch__thumb" />
                       </button>
+                      <div>
+                        <div className="director-banner__title">
+                          {director.enabled ? 'Mode Sutradara Aktif' : director.completed ? 'Arc Cerita Selesai' : 'Mode Sutradara Nonaktif'}
+                          {director.enabled && director.beats.length > 0 && activeBeatIdx !== -1 && (
+                            <span className="director-pill director-pill--live">
+                              Tahap {activeBeatIdx + 1}/{director.beats.length}
+                            </span>
+                          )}
+                          {director.completed && !director.enabled && (
+                            <span className="director-pill director-pill--done">✓ Selesai</span>
+                          )}
+                        </div>
+                        <div className="director-banner__desc">
+                          {director.enabled
+                            ? 'AI sedang berakting mengikuti naskah secara natural. Gunakan tombol ⚡ di chat untuk adegan solo karakter.'
+                            : 'Aktifkan saklar saat kamu ingin AI mengarahkan cerita menuju plot & ending yang kamu tulis.'}
+                        </div>
+                      </div>
                     </div>
+
+                    <div className="director-banner__right">
+                      <button
+                        type="button"
+                        className="scenario-modal__btn scenario-modal__btn--ghost director-btn-xs"
+                        onClick={handleLoadExample}
+                        title="Isi contoh skenario Konflik → Titik Balik → Baikan"
+                      >
+                        ✨ Contoh Alur
+                      </button>
+                      {(director.premise || director.beats.length > 0 || director.title) && (
+                        <button
+                          type="button"
+                          className="scenario-modal__btn scenario-modal__btn--danger director-btn-xs"
+                          onClick={handleClearDirector}
+                        >
+                          Bersihkan
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Pacing Selector */}
+                  <div className="director-section">
+                    <label className="director-label">Ritme Akting Sutradara (Pacing)</label>
+                    <div className="director-pacing-grid">
+                      {PACING_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`director-pacing-card ${director.pacing === opt.id ? 'director-pacing-card--active' : ''}`}
+                          onClick={() => updateDirectorField('pacing', opt.id)}
+                        >
+                          <span className="director-pacing-card__head">
+                            <span>{opt.icon}</span>
+                            <span>{opt.label}</span>
+                          </span>
+                          <span className="director-pacing-card__desc">{opt.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Quick / Freeform Plot & Ending (Mode 1 Kotak) */}
+                  <div className="director-section">
+                    <div className="director-grid-2">
+                      <div>
+                        <label className="director-label">Judul Arc (Opsional)</label>
+                        <input
+                          type="text"
+                          className="director-input"
+                          placeholder="Contoh: Berantem & Baikan Lewat Galeri Foto"
+                          value={director.title}
+                          onChange={(e) => updateDirectorField('title', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="director-label">Catatan Gaya Akting (Opsional)</label>
+                        <input
+                          type="text"
+                          className="director-input"
+                          placeholder="Contoh: Jaga gengsi dulu, jangan langsung minta maaf"
+                          value={director.notes}
+                          onChange={(e) => updateDirectorField('notes', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="director-section">
+                    <label className="director-label">
+                      Garis Besar Alur & Target Ending <span className="director-label__hint">(Bisa langsung dipakai sendiri tanpa Tahapan!)</span>
+                    </label>
                     <textarea
                       className="scenario-item__textarea"
                       rows={3}
-                      placeholder="Contoh: Tim menemukan pesan rahasia di ruang komando."
-                      value={item.text}
-                      onChange={handleScenarioChange(item.id)}
+                      placeholder={`Contoh: Aku lagi berantem sama ${charName || 'karakter'}. Nanti saat dia kesepian di kamar, dia buka galeri HP lihat foto kenangan lama kita, hatinya pelan-pelan luluh, egonya turun, lalu dia nyamperin aku duluan buat baikan.`}
+                      value={director.premise}
+                      onChange={(e) => updateDirectorField('premise', e.target.value)}
                     />
                   </div>
-                ))
-              )}
-            </div>
+
+                  {/* Multi-Beat Stepper Section (Anti-Speedrun) */}
+                  <div className="director-section">
+                    <div className="director-beats-header">
+                      <div>
+                        <label className="director-label" style={{ marginBottom: 2 }}>
+                          Tahapan Adegan / Plot Beats <span className="director-label__hint">(Auto-Switch Otomatis & Anti-Speedrun)</span>
+                        </label>
+                        <p className="director-helper">
+                          Cukup tulis <strong>Garis Besar</strong> di atas lalu klik <strong>✨ Auto-Buat Tahapan</strong>. AI memainkan 1 tahap aktif dulu lalu otomatis <em>switch</em> ke tahap berikutnya saat tuntas!
+                        </p>
+                      </div>
+                      <div className="director-beats-actions">
+                        <select
+                          className="director-beat-count-select"
+                          value={beatCountChoice}
+                          onChange={(e) => setBeatCountChoice(Number(e.target.value))}
+                          disabled={isGeneratingBeats}
+                          title="Jumlah tahapan yang dibuat otomatis oleh AI"
+                        >
+                          <option value={3}>3 Tahap</option>
+                          <option value={4}>4 Tahap</option>
+                          <option value={5}>5 Tahap</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="scenario-modal__btn director-btn-magic director-btn-xs"
+                          onClick={handleGenerateBeats}
+                          disabled={isGeneratingBeats || !director.premise.trim()}
+                          title="Pecah Garis Besar Alur di atas menjadi tahapan otomatis oleh AI"
+                        >
+                          {isGeneratingBeats ? (
+                            <>
+                              <span className="director-spinner" />
+                              <span>Menyusun...</span>
+                            </>
+                          ) : (
+                            <span>✨ Auto-Buat Tahapan</span>
+                          )}
+                        </button>
+                        {director.beats.length > 0 && doneCount > 0 && (
+                          <button
+                            type="button"
+                            className="scenario-modal__btn scenario-modal__btn--ghost director-btn-xs"
+                            onClick={handleResetArc}
+                          >
+                            ↺ Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="scenario-modal__btn scenario-modal__btn--ghost director-btn-xs"
+                          onClick={handleAddBeat}
+                        >
+                          ＋ Manual
+                        </button>
+                      </div>
+                    </div>
+
+                    {director.beats.length === 0 ? (
+                      <div className="director-beats-empty">
+                        <p style={{ margin: '0 0 10px 0' }}>
+                          Belum ada tahapan. Tulis saja cerita & ending kamu di kotak <strong>Garis Besar Alur</strong> di atas, lalu biarkan AI memecahnya jadi tahapan otomatis — atau tambah manual!
+                        </p>
+                        <button
+                          type="button"
+                          className="scenario-modal__btn director-btn-magic director-btn-xs"
+                          onClick={handleGenerateBeats}
+                          disabled={isGeneratingBeats || !director.premise.trim()}
+                        >
+                          {isGeneratingBeats ? (
+                            <>
+                              <span className="director-spinner" />
+                              <span>AI sedang menyusun tahapan...</span>
+                            </>
+                          ) : (
+                            <span>✨ Auto-Buat {beatCountChoice} Tahapan dari Garis Besar</span>
+                          )}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="director-beats-list">
+                        {director.beats.map((beat, idx) => {
+                          const isDone = beat.status === 'done';
+                          const isActive = beat.status === 'active';
+                          return (
+                            <div
+                              key={beat.id}
+                              className={`beat-card ${isActive ? 'beat-card--active' : ''} ${isDone ? 'beat-card--done' : ''}`}
+                            >
+                              <div className="beat-card__top">
+                                <div className="beat-card__left">
+                                  <button
+                                    type="button"
+                                    className={`beat-status-chip ${isActive ? 'beat-status-chip--active' : isDone ? 'beat-status-chip--done' : ''}`}
+                                    onClick={() => handleToggleBeatDone(idx)}
+                                    title={isDone ? 'Klik untuk aktifkan kembali tahap ini' : 'Klik untuk tandai tahap ini selesai'}
+                                  >
+                                    {isDone ? '✓ Selesai' : isActive ? '🎬 Aktif' : `⏳ Tahap ${idx + 1}`}
+                                  </button>
+                                  <input
+                                    type="text"
+                                    className="beat-card__title-input"
+                                    placeholder={`Judul Tahap ${idx + 1} (misal: Titik Balik)`}
+                                    value={beat.title}
+                                    onChange={(e) => handleBeatChange(beat.id, 'title', e.target.value)}
+                                  />
+                                </div>
+
+                                <div className="beat-card__controls">
+                                  {!isActive && (
+                                    <button
+                                      type="button"
+                                      className="beat-icon-btn beat-icon-btn--jump"
+                                      onClick={() => handleSetActiveBeat(idx)}
+                                      title="Jadikan tahap aktif sekarang"
+                                    >
+                                      Fokus
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="beat-icon-btn"
+                                    onClick={() => handleMoveBeat(idx, -1)}
+                                    disabled={idx === 0}
+                                    title="Geser ke atas"
+                                  >
+                                    ↑
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="beat-icon-btn"
+                                    onClick={() => handleMoveBeat(idx, 1)}
+                                    disabled={idx === director.beats.length - 1}
+                                    title="Geser ke bawah"
+                                  >
+                                    ↓
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="beat-icon-btn beat-icon-btn--del"
+                                    onClick={() => handleDeleteBeat(beat.id)}
+                                    title="Hapus tahap"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
+
+                              <textarea
+                                className="beat-card__textarea"
+                                rows={2}
+                                placeholder="Deskripsikan kejadian atau titik balik emosi yang ingin dimainkan AI di tahap ini..."
+                                value={beat.description}
+                                onChange={(e) => handleBeatChange(beat.id, 'description', e.target.value)}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            ) : (
+              /* TAB 2: REKAP CERITA (EXISTING FUNCTIONALITY PRESERVED) */
+              <>
+                <div className="recap-summarize-box">
+                  <h3 className="recap-summarize-box__title">Ringkas Manual Cerita</h3>
+                  <div className="recap-summarize-box__row">
+                    <div style={{ flex: 1 }}>
+                      <label className="recap-summarize-box__label">ID Pesan Awal</label>
+                      <input
+                        type="number"
+                        value={startId}
+                        onChange={(e) => setStartId(e.target.value)}
+                        className="director-input"
+                        placeholder="Contoh: 1"
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label className="recap-summarize-box__label">ID Pesan Akhir</label>
+                      <input
+                        type="number"
+                        value={endId}
+                        onChange={(e) => setEndId(e.target.value)}
+                        className="director-input"
+                        placeholder="Contoh: 10"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleManualSummarize}
+                      disabled={isSummarizing}
+                      className="recap-summarize-box__btn"
+                    >
+                      {isSummarizing ? 'Meringkas...' : 'Ringkas'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="scenario-modal__toolbar">
+                  <div className="scenario-modal__stat">Total rekap cerita: {scenarios.length}</div>
+                  <div className="scenario-modal__toolbar-actions">
+                    <button className="scenario-modal__btn scenario-modal__btn--ghost" type="button" onClick={handleAddScenario}>
+                      Tambah Rekap
+                    </button>
+                    <button
+                      className="scenario-modal__btn scenario-modal__btn--danger"
+                      type="button"
+                      onClick={handleDeleteAllScenarios}
+                      disabled={!scenarios.length}
+                    >
+                      Delete All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="scenario-modal__list">
+                  {loadingRecap ? (
+                    <div className="scenario-modal__empty">Memuat rekap cerita...</div>
+                  ) : scenarios.length === 0 ? (
+                    <div className="scenario-modal__empty">
+                      Belum ada rekap cerita. Tambah manual atau pakai Ringkas Manual di atas biar AI ingat kejadian sebelumnya.
+                    </div>
+                  ) : (
+                    scenarios.map((item, index) => (
+                      <div className="scenario-item" key={item.id}>
+                        <div className="scenario-item__header">
+                          <span className="scenario-item__label">Rekap {index + 1}</span>
+                          <button
+                            className="scenario-item__delete"
+                            type="button"
+                            onClick={() => handleDeleteScenario(item.id)}
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                        <textarea
+                          className="scenario-item__textarea"
+                          rows={3}
+                          placeholder="Contoh: Kami bertengkar kecil di ruang tamu lalu Kana masuk ke kamar."
+                          value={item.text}
+                          onChange={handleScenarioChange(item.id)}
+                        />
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
+          {/* Footer */}
           <div className="scenario-modal__footer">
-            <span className="scenario-modal__footer-note">Skenario disimpan per karakter AI.</span>
+            <span className="scenario-modal__footer-note">
+              {activeTab === 'director'
+                ? '💡 Tip: Klik tombol ⚡ di sebelah kotak chat kapan saja agar AI memainkan adegan solo sesuai Naskah Sutradara.'
+                : 'Rekap & Naskah Sutradara disimpan per sesi percakapan.'}
+            </span>
             <div className="scenario-modal__actions">
               <button className="scenario-modal__btn scenario-modal__btn--ghost" type="button" onClick={onClose}>
                 Batal
               </button>
-              <button className="scenario-modal__btn scenario-modal__btn--primary" type="button" onClick={handleSave}>
-                Simpan
+              <button
+                className="scenario-modal__btn scenario-modal__btn--primary"
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+              >
+                {saving ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
           </div>

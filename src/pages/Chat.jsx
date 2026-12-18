@@ -147,6 +147,8 @@ export default function Chat({ onNavigate, conversationData }) {
   const [personaOpen, setPersonaOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [scenarioOpen, setScenarioOpen] = useState(false);
+  const [scenarioModalTab, setScenarioModalTab] = useState('director');
+  const [directorScript, setDirectorScript] = useState(null);
   const [sideCharactersOpen, setSideCharactersOpen] = useState(false);
   const [apiSettingsOpen, setApiSettingsOpen] = useState(false);
   const [activePersona, setActivePersona] = useState(null);
@@ -275,6 +277,55 @@ export default function Chat({ onNavigate, conversationData }) {
       console.error("Error fetching context extras:", e);
     }
   }, []);
+
+  useEffect(() => {
+    if (conversationData?.id) {
+      fetch(`/api/conversations/${conversationData.id}/director-script`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && typeof data === 'object' && !data.error) {
+            setDirectorScript(data);
+          } else {
+            setDirectorScript(null);
+          }
+        })
+        .catch(() => setDirectorScript(null));
+    } else {
+      setDirectorScript(null);
+    }
+  }, [conversationData?.id]);
+
+  const openScenarioModal = (tab = 'director') => {
+    setScenarioModalTab(tab);
+    setScenarioOpen(true);
+  };
+
+  const activeDirectorInfo = useMemo(() => {
+    if (!directorScript) return { isActive: false, label: '', tooltip: '' };
+    const beats = Array.isArray(directorScript.beats) ? directorScript.beats : [];
+    const activeIdx = beats.findIndex((b) => b.status === 'active');
+    const hasContent = Boolean(directorScript.premise || beats.some((b) => b.status !== 'done'));
+    if (!directorScript.enabled || !hasContent) {
+      return { isActive: false, label: '', tooltip: '' };
+    }
+    if (beats.length > 0 && activeIdx !== -1) {
+      const b = beats[activeIdx];
+      const titleShort = b.title ? (b.title.length > 18 ? `${b.title.slice(0, 18)}…` : b.title) : `Tahap ${activeIdx + 1}`;
+      return {
+        isActive: true,
+        label: `${activeIdx + 1}/${beats.length} • ${titleShort}`,
+        tooltip: `Naskah Sutradara Aktif — Tahap ${activeIdx + 1}/${beats.length}: ${b.title || ''} ${b.description || ''}`.trim(),
+      };
+    }
+    const shortTitle = directorScript.title
+      ? (directorScript.title.length > 20 ? `${directorScript.title.slice(0, 20)}…` : directorScript.title)
+      : 'Naskah Aktif';
+    return {
+      isActive: true,
+      label: shortTitle,
+      tooltip: `Naskah Sutradara Aktif: ${directorScript.premise || directorScript.title}`,
+    };
+  }, [directorScript]);
 
   useEffect(() => {
     if (conversationData?.characterId) {
@@ -635,6 +686,8 @@ export default function Chat({ onNavigate, conversationData }) {
         if (parsed.affinity !== undefined) setAffinity(parsed.affinity);
         if (parsed.mood) setCurrentMood(parsed.mood);
         if (parsed.stance) setCurrentStance(parsed.stance);
+        if (parsed.directorScript) setDirectorScript(parsed.directorScript);
+        if (parsed.directorEventLabel) showToast(parsed.directorEventLabel, 'success', 5500);
         setMessages((prev) => prev.map(m => m.id === aiMsgId ? { ...m, mood: parsed.mood, stance: parsed.stance, affinityChange: parsed.affinityChange } : m));
       } else if (parsed.type === 'error' || parsed.error) {
         const errText = parsed.chunk || parsed.error || 'Terjadi kesalahan saat menerima respons AI.';
@@ -1137,6 +1190,18 @@ export default function Chat({ onNavigate, conversationData }) {
                   <span className="chat-header__stance-label">{STANCE_MAP[currentStance].label}</span>
                 </span>
               )}
+
+              {/* Active Story Director Badge */}
+              {activeDirectorInfo.isActive && (
+                <span
+                  className="chat-header__mood-badge chat-header__director-badge"
+                  title={`${activeDirectorInfo.tooltip} — Klik untuk buka Naskah Sutradara`}
+                  onClick={() => openScenarioModal('director')}
+                >
+                  <span>🎬</span>
+                  <span className="chat-header__director-label">{activeDirectorInfo.label}</span>
+                </span>
+              )}
             </div>
 
             <div className="chat-header__actions">
@@ -1228,6 +1293,8 @@ export default function Chat({ onNavigate, conversationData }) {
             setDiceInitialDialogue(text || '');
             setIsDiceModalOpen(true);
           }}
+          onOpenDirectorModal={() => openScenarioModal('director')}
+          directorScriptActive={activeDirectorInfo.isActive}
           onTriggerEventDirector={handleTriggerEventDirector}
         />
       </main>
@@ -1255,7 +1322,7 @@ export default function Chat({ onNavigate, conversationData }) {
           setRightSidebarOpen(false);
         }}
         onScenarioOpen={() => {
-          setScenarioOpen(true);
+          openScenarioModal(activeDirectorInfo.isActive ? 'director' : 'recap');
           setRightSidebarOpen(false);
         }}
         onSideCharactersOpen={() => {
@@ -1303,8 +1370,11 @@ export default function Chat({ onNavigate, conversationData }) {
         onClose={() => setScenarioOpen(false)}
         characterId={conversationData?.characterId}
         conversationId={conversationData?.id}
+        charName={charName}
         roleplayDate={roleplayDate}
         roleplayTime={roleplayTime}
+        initialTab={scenarioModalTab}
+        onDirectorScriptChange={(updated) => setDirectorScript(updated)}
       />
 
       <SideCharactersModal

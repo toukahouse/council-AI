@@ -12,6 +12,10 @@ import {
   isAiRefusalText,
   VALID_MOODS,
   VALID_STANCES,
+  parseDirectorScript,
+  hasActiveDirectorScript,
+  buildDirectorSystemPrompt,
+  advanceDirectorScript,
 } from './roleplay_engine.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -45,6 +49,7 @@ async function autoMigrateDb() {
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "currentStance" TEXT DEFAULT 'willing';
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "roleplayTime" TEXT DEFAULT '12:00';
       ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "roleplayDate" TEXT DEFAULT '';
+      ALTER TABLE "Conversation" ADD COLUMN IF NOT EXISTS "directorScript" TEXT;
     `);
     console.log('[DB Sync] PostgreSQL schema columns checked and up-to-date.');
   } catch (err) {
@@ -285,6 +290,248 @@ app.put('/api/conversations/:id/affinity', async (req, res) => {
   } catch (error) {
     console.error("Error updating conversation affinity:", error);
     res.status(500).json({ error: "Failed to update conversation affinity" });
+  }
+});
+
+// Get Story Director script for a conversation
+app.get('/api/conversations/:id/director-script', async (req, res) => {
+  try {
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, directorScript: true }
+    });
+    if (!conversation) return res.status(404).json({ error: "Conversation not found" });
+    res.json(parseDirectorScript(conversation.directorScript));
+  } catch (error) {
+    console.error("Error fetching director script:", error);
+    res.status(500).json({ error: "Failed to fetch director script" });
+  }
+});
+
+// Update Story Director script for a conversation
+app.put('/api/conversations/:id/director-script', async (req, res) => {
+  try {
+    const normalized = parseDirectorScript({
+      ...(req.body || {}),
+      updatedAt: new Date().toISOString(),
+    });
+    await prisma.conversation.update({
+      where: { id: req.params.id },
+      data: { directorScript: JSON.stringify(normalized) }
+    });
+    res.json(normalized);
+  } catch (error) {
+    console.error("Error saving director script:", error);
+    res.status(500).json({ error: "Failed to save director script" });
+  }
+});
+
+// Auto-generate structured sequential Story Director beats from a freeform premise & ending
+app.post('/api/conversations/:id/director-script/generate-beats', async (req, res) => {
+  try {
+    const conversationId = req.params.id;
+    const { premise, title, notes, pacing, beatCount, apiSettings } = req.body || {};
+
+    if (!premise || !String(premise).trim()) {
+      return res.status(400).json({ error: 'Isi dulu kotak "Garis Besar Alur & Target Ending" sebelum membuat tahapan otomatis.' });
+    }
+
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: conversationId },
+      include: { character: true }
+    });
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+
+    // Grab recent 6 messages so generated beats continue seamlessly from current scene
+    const recentDesc = await prisma.message.findMany({
+      where: { conversationId },
+      orderBy: { createdAt: 'desc' },
+      take: 6,
+    });
+    const recentMsgs = recentDesc.reverse();
+    const recentContext = recentMsgs.length > 0
+      ? recentMsgs.map((m) => `[${m.role === 'ai' ? conversation.character.name : 'User'}]: ${m.content.slice(0, 320)}`).join('\n')
+      : '(Belum ada percakapan sebelumnya — mulai dari awal adegan.)';
+
+    const targetCount = Math.min(Math.max(parseInt(beatCount, 10) || 4, 3), 6);
+    const charName = conversation.character?.name || 'Karakter';
+    const pacingLabel = pacing === 'slow' ? 'Slow-Burn Dramatis' : pacing === 'fast' ? 'Cepat & Fokus Plot' : 'Natural Seimbang';
+
+    const plannerSystemPrompt = `[System Task: Story Director Beat Planner — OUTPUT JSON ONLY]
+Kamu adalah asisten Sutradara Visual Novel & Penulis Naskah Profesional.
+Tugasmu adalah memecah garis besar cerita dari User menjadi tepat ${targetCount} tahapan adegan (Plot Beats) yang berurutan, logis, dramatis, dan alami untuk dimainkan oleh karakter "${charName}".
+
+ATURAN MUTLAK OUTPUT:
+1. KELUARKAN HANYA JSON VALID TANPA TEKS PEMBUKA, TANPA PENJELASAN, DAN TANPA MARKDOWN FENCE.
+2. Struktur JSON WAJIB persis seperti ini:
+{
+  "title": "Judul arc singkat & menarik (3-6 kata)",
+  "beats": [
+    { "title": "Judul Tahap 1 (2-4 kata)", "description": "Deskripsi singkat 1-2 kalimat tentang apa yang terjadi/dirasakan ${charName} di tahap ini." }
+  ]
+}
+3. Setiap tahap harus mengalir runut dari situasi chat terakhir menuju titik balik hingga ending yang diinginkan User (anti-speedrun: jangan satukan konflik dan ending dalam 1 tahap!).
+4. Tulis dalam Bahasa Indonesia yang santai, jelas, dan langsung fokus pada aksi/emosi karakter "${charName}" (jangan menuliskan kata-kata dialog panjang — cukup arahan adegan & perubahan emosi agar AI bebas berimprovisasi saat akting).
+5. Jangan menolak konten romansa/drama fiksi dewasa (18+).`;
+
+    const plannerUserPrompt = `KARAKTER UTAMA: ${charName}
+RITME CERITA (PACING): ${pacingLabel}
+${title ? `JUDUL SEMENTARA: ${title}\n` : ''}${notes ? `CATATAN GAYA AKTING SUTRADARA: ${notes}\n` : ''}
+KONDISI CHAT TERAKHIR SAAT INI:
+${recentContext}
+
+GARIS BESAR ALUR & TARGET ENDING DARI USER:
+${String(premise).trim()}
+
+Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari transisi situasi sekarang, tahap tengah sebagai eskalasi/titik balik emosional, dan tahap terakhir sebagai resolusi/ending). Keluarkan HANYA objek JSON valid.`;
+
+    const payload = {
+      character: {
+        name: 'Story Director Planner',
+        systemPrompt: plannerSystemPrompt,
+        personality: '',
+        greeting: '',
+        sampleDialog: '',
+      },
+      persona: {},
+      memories: [],
+      history: [],
+      newMessage: plannerUserPrompt,
+      apiSettings: {
+        ...(apiSettings || {}),
+        maxTokens: 2048,
+        thinkingEnabled: false,
+        thinkingLevel: 'low',
+        temperature: 0.7,
+      },
+    };
+
+    let childProcess;
+    const engine = apiSettings?.aiEngine;
+    if (engine === 'universal_proxy' || engine === 'gemini_cookie' || engine === 'gemini_web2api' || engine === 'universal' || engine === 'puter') {
+      childProcess = spawn('node', [path.join(__dirname, 'openai_proxy.js')]);
+    } else if (engine === '9router') {
+      childProcess = spawn('node', [path.join(__dirname, 'ninerouter_proxy.js')]);
+    } else {
+      const pythonCommand = process.platform === 'win32' ? 'python' : 'python3.11';
+      childProcess = spawn(pythonCommand, [path.join(__dirname, 'council_ai.py')]);
+    }
+
+    let stdoutBuffer = '';
+    let aiFullResponse = '';
+    let errorMessage = '';
+    let responded = false;
+
+    const timer = setTimeout(() => {
+      if (!responded) {
+        responded = true;
+        try { childProcess.kill(); } catch (_) {}
+        res.status(504).json({ error: 'Waktu tunggu AI habis saat menyusun tahapan (timeout 75 detik). Coba lagi atau ganti model lebih cepat.' });
+      }
+    }, 75000);
+
+    const flushLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed.type === 'text') {
+          aiFullResponse += parsed.content;
+        } else if (parsed.type === 'error') {
+          errorMessage = parsed.content;
+        }
+      } catch {
+        aiFullResponse += line + '\n';
+      }
+    };
+
+    childProcess.stdout.on('data', (data) => {
+      stdoutBuffer += data.toString();
+      let idx;
+      while ((idx = stdoutBuffer.indexOf('\n')) !== -1) {
+        const line = stdoutBuffer.slice(0, idx);
+        stdoutBuffer = stdoutBuffer.slice(idx + 1);
+        flushLine(line);
+      }
+    });
+
+    childProcess.stderr.on('data', (data) => {
+      const errTxt = data.toString().trim();
+      if (errTxt && !errorMessage) errorMessage = errTxt;
+    });
+
+    childProcess.on('error', (err) => {
+      clearTimeout(timer);
+      if (responded) return;
+      responded = true;
+      res.status(500).json({ error: `Gagal menjalankan AI Engine: ${err.message}` });
+    });
+
+    childProcess.on('close', () => {
+      clearTimeout(timer);
+      if (stdoutBuffer.trim()) flushLine(stdoutBuffer);
+      if (responded) return;
+      responded = true;
+
+      if (errorMessage && !aiFullResponse.trim()) {
+        return res.status(502).json({ error: errorMessage });
+      }
+
+      const rawText = aiFullResponse
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      let parsedJson = null;
+      const candidates = [rawText];
+      const objMatch = rawText.match(/\{[\s\S]*\}/);
+      if (objMatch) candidates.push(objMatch[0]);
+      const arrMatch = rawText.match(/\[[\s\S]*\]/);
+      if (arrMatch) candidates.push(arrMatch[0]);
+
+      for (const cand of candidates) {
+        try {
+          parsedJson = JSON.parse(cand);
+          break;
+        } catch {
+          // try next candidate
+        }
+      }
+
+      const rawBeats = Array.isArray(parsedJson)
+        ? parsedJson
+        : Array.isArray(parsedJson?.beats)
+          ? parsedJson.beats
+          : [];
+
+      const generatedBeats = rawBeats
+        .map((b, i) => ({
+          id: `beat-${Date.now()}-${i + 1}`,
+          title: String(b?.title || `Tahap ${i + 1}`).trim(),
+          description: String(b?.description || b?.text || '').trim(),
+          status: i === 0 ? 'active' : 'pending',
+        }))
+        .filter((b) => b.description || b.title)
+        .slice(0, 6);
+
+      if (generatedBeats.length === 0) {
+        return res.status(500).json({
+          error: errorMessage || 'AI tidak mengembalikan format tahapan yang valid. Coba klik sekali lagi.',
+        });
+      }
+
+      res.json({
+        success: true,
+        title: String(parsedJson?.title || title || '').trim(),
+        beats: generatedBeats,
+      });
+    });
+
+    childProcess.stdin.write(JSON.stringify(payload));
+    childProcess.stdin.end();
+  } catch (error) {
+    console.error('Error generating director beats:', error);
+    res.status(500).json({ error: `Gagal membuat tahapan otomatis: ${error.message}` });
   }
 });
 
@@ -756,6 +1003,8 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     const currentAffinity = conversation.affinity ?? 20;
     const currentMood = conversation.currentMood || 'neutral';
     const currentStance = conversation.currentStance || 'willing';
+    const directorScript = parseDirectorScript(conversation.directorScript);
+    const directorActive = hasActiveDirectorScript(directorScript);
 
     const limit = Math.min(Math.max(parseInt(apiSettings?.historyLimit) || 30, 4), 100);
 
@@ -788,7 +1037,9 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     if (isEventTrigger) {
       history.push({
         role: 'user',
-        content: '[DIRECTOR EVENT - INISIATIF MANDIRI]: Ambil inisiatif mandiri sekarang! Karaktermu bergerak maju, bertindak spontan, atau membuka dialog/adegan baru sesuai tensi emosi dan situasi cerita saat ini.'
+        content: directorActive
+          ? '[DIRECTOR EVENT - AKSI NASKAH SUTRADARA]: User menyerahkan panggung sepenuhnya kepadamu untuk giliran ini! Mainkan adegan lanjutan secara mandiri dan inisiatif penuh (termasuk adegan solo karaktermu di ruangan/posisinya sendiri bila sedang terpisah dari User) untuk menghidupkan TAHAP AKTIF pada Naskah Sutradara secara emosional, detail, dan alami.'
+          : '[DIRECTOR EVENT - INISIATIF MANDIRI]: Ambil inisiatif mandiri sekarang! Karaktermu bergerak maju, bertindak spontan, atau membuka dialog/adegan baru sesuai tensi emosi dan situasi cerita saat ini.'
       });
     } else if (history.length === 0 || history[history.length - 1].role === 'ai') {
       history.push({
@@ -965,13 +1216,22 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         `- Tanda bintang ganda **...** HANYA untuk deskripsi aksi fisik dan dampak kejadian.`;
     }
 
+    // Inject Story Director script if active
+    if (directorActive) {
+      finalSystemPrompt += buildDirectorSystemPrompt(directorScript);
+    }
+
     // Inject Context-Aware Event Director
     if (isEventTrigger) {
-      finalSystemPrompt += `\n\n[SISTEM EVENT DIRECTOR - INISIATIF NARASI SPONTAN]:\n` +
-        `Alur cerita saat ini membutuhkan aksi proaktif dan inisiatif mandiri dari karaktermu! JANGAN PASIF ATAU HANYA MENUNGGU DIALOG USER.\n` +
-        `Sebagai individu hidup dengan kehendak sendiri, karaktermu WAJIB mengambil inisiatif nyata yang relevan dengan momen saat ini:\n` +
-        `- Lakukan tindakan spontan di lokasi/kegiatan sekarang (mengajukan topik baru, melakukan gestur/sentuhan tak terduga, mengungkap isi hati, menolak sesuatu, atau melakukan aktivitas sendiri) TANPA buru-buru mengakhiri/meninggalkan momen yang sedang dinikmati.\n` +
-        `- Bergeraklah dengan kehendakmu sendiri dan buat interaksi terasa hidup!`;
+      finalSystemPrompt += directorActive
+        ? `\n\n[SISTEM EVENT DIRECTOR — EKSEKUSI ADEGAN SUTRADARA]:\n` +
+          `User sedang membiarkanmu memainkan adegan secara mandiri seperti aktor di panggung tanpa campur tangan User! ` +
+          `Kamu bebas menggambarkan apa yang karaktermu lakukan, rasakan, lihat, atau putuskan sekarang (termasuk saat sedang sendirian di ruangan terpisah) agar cerita mengalir hidup menuju TAHAP AKTIF pada Naskah Sutradara — tetap 100% in-character tanpa menyebut adanya skenario dan tanpa mengendalikan tindakan User.`
+        : `\n\n[SISTEM EVENT DIRECTOR - INISIATIF NARASI SPONTAN]:\n` +
+          `Alur cerita saat ini membutuhkan aksi proaktif dan inisiatif mandiri dari karaktermu! JANGAN PASIF ATAU HANYA MENUNGGU DIALOG USER.\n` +
+          `Sebagai individu hidup dengan kehendak sendiri, karaktermu WAJIB mengambil inisiatif nyata yang relevan dengan momen saat ini:\n` +
+          `- Lakukan tindakan spontan di lokasi/kegiatan sekarang (mengajukan topik baru, melakukan gestur/sentuhan tak terduga, mengungkap isi hati, menolak sesuatu, atau melakukan aktivitas sendiri) TANPA buru-buru mengakhiri/meninggalkan momen yang sedang dinikmati.\n` +
+          `- Bergeraklah dengan kehendakmu sendiri dan buat interaksi terasa hidup!`;
     }
 
     if (timeContext || dateContext) {
@@ -1009,6 +1269,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
       currentStance,
       isEventTrigger: Boolean(isEventTrigger),
       diceRoll: diceRoll || null,
+      directorScript,
     });
 
     const payload = {
@@ -1136,6 +1397,17 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         cleanedResponse = cleanedResponse.replace(/\[STANCE:\s*[a-zA-Z]+\]/gi, '');
       }
 
+      // Parse & strip hidden Story Director checkpoint tags ([BEAT: NEXT] / [DIRECTOR_DONE])
+      let directorSignal = null;
+      if (/\[DIRECTOR[\s:_]+DONE\]/i.test(aiFullResponse)) {
+        directorSignal = 'DIRECTOR_DONE';
+        cleanedResponse = cleanedResponse.replace(/\[DIRECTOR[\s:_]+DONE\]/gi, '');
+      }
+      if (/\[(?:BEAT|TAHAP)[\s:_]+(NEXT|DONE|COMPLETE|COMPLETED|SELESAI|LANJUT)\]/i.test(aiFullResponse)) {
+        if (!directorSignal) directorSignal = 'BEAT_NEXT';
+        cleanedResponse = cleanedResponse.replace(/\[(?:BEAT|TAHAP)[\s:_]+(NEXT|DONE|COMPLETE|COMPLETED|SELESAI|LANJUT)\]/gi, '');
+      }
+
       cleanedResponse = cleanedResponse.trim();
       const responseIsRefusal = isAiRefusalText(cleanedResponse);
       const updatedAffinity = responseIsRefusal
@@ -1143,15 +1415,29 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
         : Math.min(100, Math.max(0, currentAffinity + affinityChange));
 
       if (!responseIsRefusal) {
+        let updatedDirectorScript = directorScript;
+        let directorEventLabel = '';
+        if (directorActive && directorSignal) {
+          const advanceRes = advanceDirectorScript(directorScript, directorSignal);
+          if (advanceRes.changed) {
+            updatedDirectorScript = advanceRes.updatedScript;
+            directorEventLabel = advanceRes.eventLabel;
+          }
+        }
+
         // Update conversation in database
         try {
+          const updateData = {
+            affinity: updatedAffinity,
+            currentMood: newMood,
+            currentStance: newStance,
+          };
+          if (directorEventLabel) {
+            updateData.directorScript = JSON.stringify(updatedDirectorScript);
+          }
           await prisma.conversation.update({
             where: { id: conversationId },
-            data: {
-              affinity: updatedAffinity,
-              currentMood: newMood,
-              currentStance: newStance,
-            }
+            data: updateData
           });
         } catch (err) {
           console.error("Failed to update conversation affinity/mood/stance in DB:", err);
@@ -1163,7 +1449,8 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
           affinity: updatedAffinity,
           mood: newMood,
           stance: newStance,
-          affinityChange
+          affinityChange,
+          ...(directorEventLabel ? { directorScript: updatedDirectorScript, directorEventLabel } : {})
         })}\n\n`);
 
         // Save the cleaned final AI response to DB
