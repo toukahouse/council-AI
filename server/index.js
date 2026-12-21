@@ -327,13 +327,41 @@ app.put('/api/conversations/:id/director-script', async (req, res) => {
 });
 
 // Auto-generate structured sequential Story Director beats from a freeform premise & ending
+// Supports beatCount: 'auto' (AI chooses 3–15) or integer 2–15, plus mode: 'replace' | 'append'
 app.post('/api/conversations/:id/director-script/generate-beats', async (req, res) => {
   try {
     const conversationId = req.params.id;
-    const { premise, title, notes, pacing, beatCount, apiSettings } = req.body || {};
+    const {
+      premise,
+      title,
+      notes,
+      pacing,
+      beatCount,
+      mode = 'replace',
+      existingBeats = [],
+      continuationIdea = '',
+      apiSettings,
+    } = req.body || {};
 
-    if (!premise || !String(premise).trim()) {
+    const isAppend = mode === 'append';
+    const cleanPremise = String(premise || '').trim();
+    const cleanContinuation = String(continuationIdea || '').trim();
+    const sanitizedExisting = Array.isArray(existingBeats)
+      ? existingBeats
+          .map((b, idx) => ({
+            num: idx + 1,
+            title: String(b?.title || '').trim(),
+            description: String(b?.description || '').trim(),
+            status: ['done', 'active', 'pending'].includes(b?.status) ? b.status : 'pending',
+          }))
+          .filter((b) => b.title || b.description)
+      : [];
+
+    if (!isAppend && !cleanPremise) {
       return res.status(400).json({ error: 'Isi dulu kotak "Garis Besar Alur & Target Ending" sebelum membuat tahapan otomatis.' });
+    }
+    if (isAppend && !cleanContinuation && !cleanPremise && sanitizedExisting.length === 0) {
+      return res.status(400).json({ error: 'Tulis ide lanjutan atau isi garis besar cerita terlebih dahulu.' });
     }
 
     const conversation = await prisma.conversation.findUnique({
@@ -353,13 +381,28 @@ app.post('/api/conversations/:id/director-script/generate-beats', async (req, re
       ? recentMsgs.map((m) => `[${m.role === 'ai' ? conversation.character.name : 'User'}]: ${m.content.slice(0, 320)}`).join('\n')
       : '(Belum ada percakapan sebelumnya — mulai dari awal adegan.)';
 
-    const targetCount = Math.min(Math.max(parseInt(beatCount, 10) || 4, 3), 6);
+    const isAutoCount = beatCount === 'auto' || beatCount === 0 || beatCount === '0' || beatCount == null || beatCount === '';
+    const MAX_BEATS_PER_GEN = 15;
+    const targetCount = isAutoCount
+      ? null
+      : Math.min(Math.max(parseInt(beatCount, 10) || 4, isAppend ? 2 : 3), MAX_BEATS_PER_GEN);
+
     const charName = conversation.character?.name || 'Karakter';
     const pacingLabel = pacing === 'slow' ? 'Slow-Burn Dramatis' : pacing === 'fast' ? 'Cepat & Fokus Plot' : 'Natural Seimbang';
 
+    const countDirective = isAutoCount
+      ? `Tentukan sendiri jumlah tahapan yang PALING IDEAL (antara 3 hingga 15 tahap) sesuai kompleksitas dan panjang alur cerita dari User:
+  - Alur pendek/sederhana (1 adegan/konflik kecil): 3–5 tahap.
+  - Alur menengah (beberapa babak/perubahan suasana): 6–9 tahap.
+  - Alur panjang/kompleks (banyak peristiwa, multi-hari, atau konflik berlapis): 10–15 tahap.`
+      : `Pecah alur menjadi tepat ${targetCount} tahapan adegan (Plot Beats).`;
+
     const plannerSystemPrompt = `[System Task: Story Director Beat Planner — OUTPUT JSON ONLY]
 Kamu adalah asisten Sutradara Visual Novel & Penulis Naskah Profesional.
-Tugasmu adalah memecah garis besar cerita dari User menjadi tepat ${targetCount} tahapan adegan (Plot Beats) yang berurutan, logis, dramatis, dan alami untuk dimainkan oleh karakter "${charName}".
+Tugasmu adalah ${isAppend ? 'menyusun tahapan adegan LANJUTAN (sekuel/babak baru)' : 'memecah garis besar cerita dari User menjadi tahapan adegan (Plot Beats)'} yang berurutan, logis, dramatis, dan alami untuk dimainkan oleh karakter "${charName}".
+
+ATURAN JUMLAH TAHAPAN:
+${countDirective}
 
 ATURAN MUTLAK OUTPUT:
 1. KELUARKAN HANYA JSON VALID TANPA TEKS PEMBUKA, TANPA PENJELASAN, DAN TANPA MARKDOWN FENCE.
@@ -367,24 +410,50 @@ ATURAN MUTLAK OUTPUT:
 {
   "title": "Judul arc singkat & menarik (3-6 kata)",
   "beats": [
-    { "title": "Judul Tahap 1 (2-4 kata)", "description": "Deskripsi singkat 1-2 kalimat tentang apa yang terjadi/dirasakan ${charName} di tahap ini." }
+    { "title": "Judul Tahap (2-5 kata)", "description": "Deskripsi singkat 1-2 kalimat tentang apa yang terjadi/dirasakan ${charName} di tahap ini." }
   ]
 }
-3. Setiap tahap harus mengalir runut dari situasi chat terakhir menuju titik balik hingga ending yang diinginkan User (anti-speedrun: jangan satukan konflik dan ending dalam 1 tahap!).
-4. Tulis dalam Bahasa Indonesia yang santai, jelas, dan langsung fokus pada aksi/emosi karakter "${charName}" (jangan menuliskan kata-kata dialog panjang — cukup arahan adegan & perubahan emosi agar AI bebas berimprovisasi saat akting).
+3. Setiap tahap harus mengalir runut dan saling nyambung secara emosional (anti-speedrun: jangan satukan konflik, titik balik, dan ending dalam 1 tahap! Jangan membuat tahap filler yang mengulang kejadian yang sama).
+4. Tulis dalam Bahasa Indonesia yang santai, jelas, dan langsung fokus pada aksi/emosi karakter "${charName}" (jangan menuliskan dialog panjang — cukup arahan adegan & perubahan emosi agar AI bebas berimprovisasi saat akting).
 5. Jangan menolak konten romansa/drama fiksi dewasa (18+).`;
 
-    const plannerUserPrompt = `KARAKTER UTAMA: ${charName}
+    let existingSection = '';
+    if (isAppend && sanitizedExisting.length > 0) {
+      const olderExisting = sanitizedExisting.length > 6 ? sanitizedExisting.slice(0, -6) : [];
+      const recentExisting = sanitizedExisting.slice(-6);
+      const olderText = olderExisting.length > 0
+        ? `Ringkasan tahap awal (${olderExisting[0].num}–${olderExisting[olderExisting.length - 1].num}): ` +
+          olderExisting.map((b) => `${b.num}. ${b.title || b.description.slice(0, 50)}`).join(' → ') + '\n'
+        : '';
+      const recentText = recentExisting
+        .map((b) => `  ${b.num}. [${b.status.toUpperCase()}] ${b.title ? b.title + ': ' : ''}${b.description}`)
+        .join('\n');
+      existingSection = `\nTAHAPAN YANG SUDAH ADA SEBELUMNYA (JANGAN DIULANG! Lanjutkan persis mulai dari Tahap ${sanitizedExisting.length + 1}):\n${olderText}${recentText}\n`;
+    }
+
+    const plannerUserPrompt = isAppend
+      ? `KARAKTER UTAMA: ${charName}
+RITME CERITA (PACING): ${pacingLabel}
+${title ? `JUDUL ARC SAAT INI: ${title}\n` : ''}${notes ? `CATATAN GAYA AKTING SUTRADARA: ${notes}\n` : ''}${cleanPremise ? `GARIS BESAR ARC UTAMA:\n${cleanPremise}\n` : ''}${existingSection}
+KONDISI CHAT TERAKHIR SAAT INI:
+${recentContext}
+
+ARAH / IDE BABAK LANJUTAN DARI USER:
+${cleanContinuation || '(User tidak menulis arahan khusus — kembangkan sendiri kelanjutan cerita yang paling menarik, segar, dan alami setelah tahap terakhir di atas!)'}
+
+Buat ${isAutoCount ? 'jumlah tahapan lanjutan yang paling ideal (3–15 tahap sesuai panjang ide)' : `tepat ${targetCount} tahapan lanjutan`} mulai dari setelah tahap terakhir yang sudah ada. Keluarkan HANYA objek JSON valid berisi tahapan-tahapan BARU saja (jangan masukkan ulang tahap lama).`
+      : `KARAKTER UTAMA: ${charName}
 RITME CERITA (PACING): ${pacingLabel}
 ${title ? `JUDUL SEMENTARA: ${title}\n` : ''}${notes ? `CATATAN GAYA AKTING SUTRADARA: ${notes}\n` : ''}
 KONDISI CHAT TERAKHIR SAAT INI:
 ${recentContext}
 
 GARIS BESAR ALUR & TARGET ENDING DARI USER:
-${String(premise).trim()}
+${cleanPremise}
 
-Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari transisi situasi sekarang, tahap tengah sebagai eskalasi/titik balik emosional, dan tahap terakhir sebagai resolusi/ending). Keluarkan HANYA objek JSON valid.`;
+${isAutoCount ? 'Pecah alur di atas menjadi jumlah tahapan yang paling ideal (3–15 tahap sesuai seberapa panjang dan kompleks ceritanya)' : `Pecah alur di atas menjadi tepat ${targetCount} tahapan berurutan`} (Tahap 1 mulai dari transisi situasi sekarang, tahap tengah sebagai eskalasi/titik balik emosional, dan tahap terakhir sebagai resolusi/ending). Keluarkan HANYA objek JSON valid.`;
 
+    const needsLargeOutput = isAutoCount || targetCount >= 7;
     const payload = {
       character: {
         name: 'Story Director Planner',
@@ -399,7 +468,7 @@ Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari 
       newMessage: plannerUserPrompt,
       apiSettings: {
         ...(apiSettings || {}),
-        maxTokens: 2048,
+        maxTokens: needsLargeOutput ? 4096 : 2048,
         thinkingEnabled: false,
         thinkingLevel: 'low',
         temperature: 0.7,
@@ -426,9 +495,9 @@ Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari 
       if (!responded) {
         responded = true;
         try { childProcess.kill(); } catch (_) {}
-        res.status(504).json({ error: 'Waktu tunggu AI habis saat menyusun tahapan (timeout 75 detik). Coba lagi atau ganti model lebih cepat.' });
+        res.status(504).json({ error: 'Waktu tunggu AI habis saat menyusun tahapan (timeout 95 detik). Coba lagi atau ganti model lebih cepat.' });
       }
-    }, 75000);
+    }, needsLargeOutput ? 95000 : 75000);
 
     const flushLine = (rawLine) => {
       const line = rawLine.trim();
@@ -498,21 +567,43 @@ Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari 
         }
       }
 
-      const rawBeats = Array.isArray(parsedJson)
+      let rawBeats = Array.isArray(parsedJson)
         ? parsedJson
         : Array.isArray(parsedJson?.beats)
           ? parsedJson.beats
           : [];
 
+      // Fallback recovery if long JSON got truncated near the end
+      if (rawBeats.length === 0) {
+        const recovered = [];
+        const objRe = /\{\s*"title"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"description"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}/g;
+        let m;
+        while ((m = objRe.exec(rawText)) !== null) {
+          try {
+            recovered.push({
+              title: JSON.parse(`"${m[1]}"`),
+              description: JSON.parse(`"${m[2]}"`),
+            });
+          } catch {
+            recovered.push({ title: m[1], description: m[2] });
+          }
+        }
+        rawBeats = recovered;
+      }
+
+      const existingHasLiveBeat = isAppend && sanitizedExisting.some((b) => b.status === 'active' || b.status === 'pending');
+      const startIndexOffset = isAppend ? sanitizedExisting.length : 0;
+      const maxSlice = targetCount || MAX_BEATS_PER_GEN;
+
       const generatedBeats = rawBeats
         .map((b, i) => ({
-          id: `beat-${Date.now()}-${i + 1}`,
-          title: String(b?.title || `Tahap ${i + 1}`).trim(),
+          id: `beat-${Date.now()}-${startIndexOffset + i + 1}`,
+          title: String(b?.title || `Tahap ${startIndexOffset + i + 1}`).trim(),
           description: String(b?.description || b?.text || '').trim(),
-          status: i === 0 ? 'active' : 'pending',
+          status: (!existingHasLiveBeat && i === 0) ? 'active' : 'pending',
         }))
         .filter((b) => b.description || b.title)
-        .slice(0, 6);
+        .slice(0, maxSlice);
 
       if (generatedBeats.length === 0) {
         return res.status(500).json({
@@ -522,6 +613,7 @@ Pecah alur di atas menjadi ${targetCount} tahapan berurutan (Tahap 1 mulai dari 
 
       res.json({
         success: true,
+        mode: isAppend ? 'append' : 'replace',
         title: String(parsedJson?.title || title || '').trim(),
         beats: generatedBeats,
       });

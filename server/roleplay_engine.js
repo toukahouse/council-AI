@@ -124,20 +124,41 @@ export function buildDirectorSystemPrompt(script) {
   }
 
   if (script.beats.length > 0) {
-    const doneBeats = script.beats.filter((b) => b.status === 'done');
+    const doneEntries = script.beats
+      .map((b, idx) => ({ beat: b, num: idx + 1 }))
+      .filter((entry) => entry.beat.status === 'done');
     const activeIdx = script.beats.findIndex((b) => b.status === 'active');
     const activeBeat = activeIdx >= 0 ? script.beats[activeIdx] : script.beats.find((b) => b.status === 'pending');
-    const nextBeat = activeIdx >= 0 && activeIdx + 1 < script.beats.length ? script.beats[activeIdx + 1] : null;
+    const resolvedActiveIdx = activeBeat ? script.beats.indexOf(activeBeat) : -1;
+    const nextBeat = resolvedActiveIdx >= 0 && resolvedActiveIdx + 1 < script.beats.length
+      ? script.beats[resolvedActiveIdx + 1]
+      : null;
 
-    if (doneBeats.length > 0) {
-      lines.push(
-        `- TAHAP YANG SUDAH TERJADI (KONTINUITAS):\n` +
-        doneBeats.map((b, i) => `  ✓ ${i + 1}. ${b.title ? b.title + ': ' : ''}${b.description}`).join('\n')
-      );
+    if (doneEntries.length > 0) {
+      if (doneEntries.length > 4) {
+        const olderDone = doneEntries.slice(0, -3);
+        const recentDone = doneEntries.slice(-3);
+        const olderSummary = olderDone
+          .map(({ beat, num }) => `${num}. ${beat.title || beat.description.slice(0, 60)}`)
+          .join(' → ');
+        const recentDetail = recentDone
+          .map(({ beat, num }) => `  ✓ ${num}. ${beat.title ? beat.title + ': ' : ''}${beat.description}`)
+          .join('\n');
+        lines.push(
+          `- TAHAP YANG SUDAH TERJADI (KONTINUITAS — ${doneEntries.length} TAHAP SELESAI):\n` +
+          `  ✓ Ringkasan Awal: ${olderSummary}\n` +
+          `${recentDetail}`
+        );
+      } else {
+        lines.push(
+          `- TAHAP YANG SUDAH TERJADI (KONTINUITAS):\n` +
+          doneEntries.map(({ beat, num }) => `  ✓ ${num}. ${beat.title ? beat.title + ': ' : ''}${beat.description}`).join('\n')
+        );
+      }
     }
 
     if (activeBeat) {
-      const beatNum = script.beats.indexOf(activeBeat) + 1;
+      const beatNum = resolvedActiveIdx + 1;
       lines.push(
         `- 🎯 FOKUS TAHAP AKTIF SEKARANG (Tahap ${beatNum}/${script.beats.length}${activeBeat.title ? ' — ' + activeBeat.title : ''}):\n` +
         `  ${activeBeat.description || activeBeat.title}`

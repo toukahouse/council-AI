@@ -45,7 +45,11 @@ export default function ScenarioModal({
   const [director, setDirector] = useState(EMPTY_DIRECTOR_SCRIPT);
   const [loadingDirector, setLoadingDirector] = useState(false);
   const [isGeneratingBeats, setIsGeneratingBeats] = useState(false);
-  const [beatCountChoice, setBeatCountChoice] = useState(4);
+  const [beatCountChoice, setBeatCountChoice] = useState('auto');
+  const [showAppendPanel, setShowAppendPanel] = useState(false);
+  const [continuationIdea, setContinuationIdea] = useState('');
+  const [appendCountChoice, setAppendCountChoice] = useState('auto');
+  const [isAppendingBeats, setIsAppendingBeats] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Manual summarize states
@@ -57,6 +61,8 @@ export default function ScenarioModal({
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab || 'director');
+      setShowAppendPanel(false);
+      setContinuationIdea('');
     }
   }, [isOpen, initialTab]);
 
@@ -127,6 +133,7 @@ export default function ScenarioModal({
   const handleAddBeat = () => {
     setDirector((prev) => {
       const hasActiveOrPending = prev.beats.some((b) => b.status === 'active' || b.status === 'pending');
+      const allPreviousDone = prev.beats.length > 0 && prev.beats.every((b) => b.status === 'done');
       const newBeat = createBeat({
         title: prev.beats.length === 0 ? 'Konflik Awal' : `Tahap ${prev.beats.length + 1}`,
         description: '',
@@ -134,6 +141,7 @@ export default function ScenarioModal({
       });
       return {
         ...prev,
+        enabled: (prev.completed || allPreviousDone) ? true : prev.enabled,
         completed: false,
         beats: [...prev.beats, newBeat],
       };
@@ -150,6 +158,7 @@ export default function ScenarioModal({
   const handleSetActiveBeat = (beatIndex) => {
     setDirector((prev) => ({
       ...prev,
+      enabled: true,
       completed: false,
       beats: prev.beats.map((b, idx) => ({
         ...b,
@@ -166,6 +175,7 @@ export default function ScenarioModal({
         // Re-activate this beat and set subsequent beats pending
         return {
           ...prev,
+          enabled: true,
           completed: false,
           beats: prev.beats.map((b, idx) => ({
             ...b,
@@ -216,17 +226,20 @@ export default function ScenarioModal({
   const handleResetArc = () => {
     setDirector((prev) => ({
       ...prev,
+      enabled: true,
       completed: false,
       beats: prev.beats.map((b, idx) => ({
         ...b,
         status: idx === 0 ? 'active' : 'pending',
       })),
     }));
-    showToast('Progress tahapan di-reset ke Tahap 1.', 'success');
+    showToast('Progress tahapan di-reset ke Tahap 1 & Mode Sutradara diaktifkan.', 'success');
   };
 
   const handleClearDirector = () => {
     setDirector(EMPTY_DIRECTOR_SCRIPT);
+    setShowAppendPanel(false);
+    setContinuationIdea('');
   };
 
   const handleGenerateBeats = async () => {
@@ -253,6 +266,7 @@ export default function ScenarioModal({
           notes: director.notes.trim(),
           pacing: director.pacing,
           beatCount: beatCountChoice,
+          mode: 'replace',
           apiSettings,
         }),
       });
@@ -266,6 +280,7 @@ export default function ScenarioModal({
           title: prev.title.trim() ? prev.title : (data.title || prev.title),
           beats: data.beats,
         }));
+        setShowAppendPanel(false);
         showToast(`✨ ${data.beats.length} tahapan otomatis berhasil dibuat! Klik Simpan untuk mengaktifkan.`, 'success');
       } else {
         showToast(data.error || 'Gagal menyusun tahapan otomatis.', 'error');
@@ -275,6 +290,66 @@ export default function ScenarioModal({
       showToast(`Gagal menghubungi server: ${err.message}`, 'error');
     } finally {
       setIsGeneratingBeats(false);
+    }
+  };
+
+  const handleAppendBeats = async () => {
+    if (!conversationId) {
+      showToast('Percakapan belum dimulai.', 'error');
+      return;
+    }
+
+    setIsAppendingBeats(true);
+    try {
+      const savedSettings = localStorage.getItem('apiSettings');
+      const apiSettings = savedSettings ? JSON.parse(savedSettings) : {};
+
+      const prevCount = director.beats.length;
+      const res = await fetch(`/api/conversations/${conversationId}/director-script/generate-beats`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          premise: director.premise.trim(),
+          title: director.title.trim(),
+          notes: director.notes.trim(),
+          pacing: director.pacing,
+          beatCount: appendCountChoice,
+          mode: 'append',
+          existingBeats: director.beats,
+          continuationIdea: continuationIdea.trim(),
+          apiSettings,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.beats) && data.beats.length > 0) {
+        setDirector((prev) => {
+          const prevAllDone = prev.beats.length > 0 && prev.beats.every((b) => b.status === 'done');
+          const hasLive = prev.beats.some((b) => b.status === 'active' || b.status === 'pending');
+          const normalizedNew = data.beats.map((b, i) => ({
+            ...b,
+            status: (!hasLive && i === 0) ? 'active' : 'pending',
+          }));
+          return {
+            ...prev,
+            enabled: (prev.completed || prevAllDone || !hasLive) ? true : prev.enabled,
+            completed: false,
+            beats: [...prev.beats, ...normalizedNew],
+          };
+        });
+        const startNum = prevCount + 1;
+        const endNum = prevCount + data.beats.length;
+        setContinuationIdea('');
+        setShowAppendPanel(false);
+        showToast(`✨ ${data.beats.length} tahapan lanjutan (Tahap ${startNum}–${endNum}) ditambahkan! Klik Simpan untuk mengaktifkan.`, 'success');
+      } else {
+        showToast(data.error || 'Gagal menyusun tahapan lanjutan.', 'error');
+      }
+    } catch (err) {
+      console.error('Error appending beats:', err);
+      showToast(`Gagal menghubungi server: ${err.message}`, 'error');
+    } finally {
+      setIsAppendingBeats(false);
     }
   };
 
@@ -618,30 +693,43 @@ export default function ScenarioModal({
                     <div className="director-beats-header">
                       <div>
                         <label className="director-label" style={{ marginBottom: 2 }}>
-                          Tahapan Adegan / Plot Beats <span className="director-label__hint">(Auto-Switch Otomatis & Anti-Speedrun)</span>
+                          Tahapan Adegan / Plot Beats{' '}
+                          {director.beats.length > 0 ? (
+                            <span className="director-count-badge">
+                              {director.beats.length} tahap{doneCount > 0 ? ` · ${doneCount} selesai` : ''}
+                            </span>
+                          ) : (
+                            <span className="director-label__hint">(Auto-Switch Otomatis & Anti-Speedrun)</span>
+                          )}
                         </label>
                         <p className="director-helper">
-                          Cukup tulis <strong>Garis Besar</strong> di atas lalu klik <strong>✨ Auto-Buat Tahapan</strong>. AI memainkan 1 tahap aktif dulu lalu otomatis <em>switch</em> ke tahap berikutnya saat tuntas!
+                          Pilih <strong>Auto</strong> (hingga 15 tahap) untuk memecah alur, atau pakai <strong>＋✨ Lanjutkan Arc</strong> kapan saja untuk menambah babak baru tanpa menghapus tahap lama!
                         </p>
                       </div>
                       <div className="director-beats-actions">
                         <select
                           className="director-beat-count-select"
                           value={beatCountChoice}
-                          onChange={(e) => setBeatCountChoice(Number(e.target.value))}
-                          disabled={isGeneratingBeats}
-                          title="Jumlah tahapan yang dibuat otomatis oleh AI"
+                          onChange={(e) => setBeatCountChoice(e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
+                          disabled={isGeneratingBeats || isAppendingBeats}
+                          title="Jumlah tahapan yang dibuat otomatis oleh AI (Auto: AI tentukan 3–15 tahap)"
                         >
+                          <option value="auto">Auto (AI Pilih)</option>
                           <option value={3}>3 Tahap</option>
-                          <option value={4}>4 Tahap</option>
                           <option value={5}>5 Tahap</option>
+                          <option value={7}>7 Tahap</option>
+                          <option value={10}>10 Tahap</option>
+                          <option value={12}>12 Tahap</option>
+                          <option value={15}>15 Tahap</option>
                         </select>
                         <button
                           type="button"
                           className="scenario-modal__btn director-btn-magic director-btn-xs"
                           onClick={handleGenerateBeats}
-                          disabled={isGeneratingBeats || !director.premise.trim()}
-                          title="Pecah Garis Besar Alur di atas menjadi tahapan otomatis oleh AI"
+                          disabled={isGeneratingBeats || isAppendingBeats || !director.premise.trim()}
+                          title={director.beats.length > 0
+                            ? 'Buat ulang seluruh tahapan dari Garis Besar Alur di atas'
+                            : 'Pecah Garis Besar Alur di atas menjadi tahapan otomatis oleh AI'}
                         >
                           {isGeneratingBeats ? (
                             <>
@@ -649,9 +737,20 @@ export default function ScenarioModal({
                               <span>Menyusun...</span>
                             </>
                           ) : (
-                            <span>✨ Auto-Buat Tahapan</span>
+                            <span>{director.beats.length > 0 ? '✨ Buat Ulang' : '✨ Auto-Buat Tahapan'}</span>
                           )}
                         </button>
+                        {director.beats.length > 0 && (
+                          <button
+                            type="button"
+                            className={`scenario-modal__btn director-btn-append director-btn-xs ${showAppendPanel ? 'director-btn-append--open' : ''}`}
+                            onClick={() => setShowAppendPanel((prev) => !prev)}
+                            disabled={isGeneratingBeats || isAppendingBeats}
+                            title="Tambahkan tahapan lanjutan di bawah tahap terakhir tanpa menghapus tahap yang sudah ada"
+                          >
+                            <span>＋✨ Lanjutkan Arc</span>
+                          </button>
+                        )}
                         {director.beats.length > 0 && doneCount > 0 && (
                           <button
                             type="button"
@@ -674,7 +773,7 @@ export default function ScenarioModal({
                     {director.beats.length === 0 ? (
                       <div className="director-beats-empty">
                         <p style={{ margin: '0 0 10px 0' }}>
-                          Belum ada tahapan. Tulis saja cerita & ending kamu di kotak <strong>Garis Besar Alur</strong> di atas, lalu biarkan AI memecahnya jadi tahapan otomatis — atau tambah manual!
+                          Belum ada tahapan. Tulis saja cerita & ending kamu di kotak <strong>Garis Besar Alur</strong> di atas, lalu biarkan AI memecahnya jadi tahapan otomatis (bisa sampai 15 tahap, atau mode Auto!) — atau tambah manual!
                         </p>
                         <button
                           type="button"
@@ -688,90 +787,182 @@ export default function ScenarioModal({
                               <span>AI sedang menyusun tahapan...</span>
                             </>
                           ) : (
-                            <span>✨ Auto-Buat {beatCountChoice} Tahapan dari Garis Besar</span>
+                            <span>
+                              {beatCountChoice === 'auto'
+                                ? '✨ Auto-Buat Tahapan dari Garis Besar'
+                                : `✨ Auto-Buat ${beatCountChoice} Tahapan dari Garis Besar`}
+                            </span>
                           )}
                         </button>
                       </div>
                     ) : (
-                      <div className="director-beats-list">
-                        {director.beats.map((beat, idx) => {
-                          const isDone = beat.status === 'done';
-                          const isActive = beat.status === 'active';
-                          return (
-                            <div
-                              key={beat.id}
-                              className={`beat-card ${isActive ? 'beat-card--active' : ''} ${isDone ? 'beat-card--done' : ''}`}
-                            >
-                              <div className="beat-card__top">
-                                <div className="beat-card__left">
-                                  <button
-                                    type="button"
-                                    className={`beat-status-chip ${isActive ? 'beat-status-chip--active' : isDone ? 'beat-status-chip--done' : ''}`}
-                                    onClick={() => handleToggleBeatDone(idx)}
-                                    title={isDone ? 'Klik untuk aktifkan kembali tahap ini' : 'Klik untuk tandai tahap ini selesai'}
-                                  >
-                                    {isDone ? '✓ Selesai' : isActive ? '🎬 Aktif' : `⏳ Tahap ${idx + 1}`}
-                                  </button>
-                                  <input
-                                    type="text"
-                                    className="beat-card__title-input"
-                                    placeholder={`Judul Tahap ${idx + 1} (misal: Titik Balik)`}
-                                    value={beat.title}
-                                    onChange={(e) => handleBeatChange(beat.id, 'title', e.target.value)}
-                                  />
-                                </div>
-
-                                <div className="beat-card__controls">
-                                  {!isActive && (
+                      <>
+                        <div className="director-beats-list">
+                          {director.beats.map((beat, idx) => {
+                            const isDone = beat.status === 'done';
+                            const isActive = beat.status === 'active';
+                            return (
+                              <div
+                                key={beat.id}
+                                className={`beat-card ${isActive ? 'beat-card--active' : ''} ${isDone ? 'beat-card--done' : ''}`}
+                              >
+                                <div className="beat-card__top">
+                                  <div className="beat-card__left">
                                     <button
                                       type="button"
-                                      className="beat-icon-btn beat-icon-btn--jump"
-                                      onClick={() => handleSetActiveBeat(idx)}
-                                      title="Jadikan tahap aktif sekarang"
+                                      className={`beat-status-chip ${isActive && director.enabled ? 'beat-status-chip--active' : isDone ? 'beat-status-chip--done' : ''}`}
+                                      onClick={() => handleToggleBeatDone(idx)}
+                                      title={isDone ? 'Klik untuk aktifkan kembali tahap ini' : 'Klik untuk tandai tahap ini selesai'}
                                     >
-                                      Fokus
+                                      {isDone ? '✓ Selesai' : isActive ? (director.enabled ? '🎬 Aktif' : '⏸️ Siap (Off)') : `⏳ Tahap ${idx + 1}`}
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="beat-icon-btn"
-                                    onClick={() => handleMoveBeat(idx, -1)}
-                                    disabled={idx === 0}
-                                    title="Geser ke atas"
-                                  >
-                                    ↑
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="beat-icon-btn"
-                                    onClick={() => handleMoveBeat(idx, 1)}
-                                    disabled={idx === director.beats.length - 1}
-                                    title="Geser ke bawah"
-                                  >
-                                    ↓
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="beat-icon-btn beat-icon-btn--del"
-                                    onClick={() => handleDeleteBeat(beat.id)}
-                                    title="Hapus tahap"
-                                  >
-                                    ✕
-                                  </button>
-                                </div>
-                              </div>
+                                    <input
+                                      type="text"
+                                      className="beat-card__title-input"
+                                      placeholder={`Judul Tahap ${idx + 1} (misal: Titik Balik)`}
+                                      value={beat.title}
+                                      onChange={(e) => handleBeatChange(beat.id, 'title', e.target.value)}
+                                    />
+                                  </div>
 
-                              <textarea
-                                className="beat-card__textarea"
-                                rows={2}
-                                placeholder="Deskripsikan kejadian atau titik balik emosi yang ingin dimainkan AI di tahap ini..."
-                                value={beat.description}
-                                onChange={(e) => handleBeatChange(beat.id, 'description', e.target.value)}
-                              />
+                                  <div className="beat-card__controls">
+                                    {!isActive && (
+                                      <button
+                                        type="button"
+                                        className="beat-icon-btn beat-icon-btn--jump"
+                                        onClick={() => handleSetActiveBeat(idx)}
+                                        title="Jadikan tahap aktif sekarang"
+                                      >
+                                        Fokus
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="beat-icon-btn"
+                                      onClick={() => handleMoveBeat(idx, -1)}
+                                      disabled={idx === 0}
+                                      title="Geser ke atas"
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="beat-icon-btn"
+                                      onClick={() => handleMoveBeat(idx, 1)}
+                                      disabled={idx === director.beats.length - 1}
+                                      title="Geser ke bawah"
+                                    >
+                                      ↓
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="beat-icon-btn beat-icon-btn--del"
+                                      onClick={() => handleDeleteBeat(beat.id)}
+                                      title="Hapus tahap"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <textarea
+                                  className="beat-card__textarea"
+                                  rows={2}
+                                  placeholder="Deskripsikan kejadian atau titik balik emosi yang ingin dimainkan AI di tahap ini..."
+                                  value={beat.description}
+                                  onChange={(e) => handleBeatChange(beat.id, 'description', e.target.value)}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {showAppendPanel ? (
+                          <div className="director-append-box">
+                            <div className="director-append-box__header">
+                              <span className="director-append-box__title">
+                                ✨ Lanjutkan Arc — Tambah mulai Tahap {director.beats.length + 1}
+                              </span>
+                              <button
+                                type="button"
+                                className="beat-icon-btn"
+                                onClick={() => setShowAppendPanel(false)}
+                                disabled={isAppendingBeats}
+                                title="Tutup"
+                              >
+                                ✕
+                              </button>
                             </div>
-                          );
-                        })}
-                      </div>
+                            <textarea
+                              className="beat-card__textarea"
+                              rows={2}
+                              placeholder={`Tulis ide babak berikutnya setelah Tahap ${director.beats.length} (opsional — kosongkan jika ingin AI mengembangkan kelanjutannya sendiri secara natural)...`}
+                              value={continuationIdea}
+                              onChange={(e) => setContinuationIdea(e.target.value)}
+                              disabled={isAppendingBeats}
+                            />
+                            <div className="director-append-box__footer">
+                              <select
+                                className="director-beat-count-select"
+                                value={appendCountChoice}
+                                onChange={(e) => setAppendCountChoice(e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
+                                disabled={isAppendingBeats}
+                                title="Jumlah tahapan lanjutan yang akan ditambahkan"
+                              >
+                                <option value="auto">Auto (AI Pilih)</option>
+                                <option value={2}>+2 Tahap</option>
+                                <option value={3}>+3 Tahap</option>
+                                <option value={5}>+5 Tahap</option>
+                                <option value={7}>+7 Tahap</option>
+                                <option value={10}>+10 Tahap</option>
+                              </select>
+                              <div style={{ display: 'flex', gap: 8 }}>
+                                <button
+                                  type="button"
+                                  className="scenario-modal__btn scenario-modal__btn--ghost director-btn-xs"
+                                  onClick={() => setShowAppendPanel(false)}
+                                  disabled={isAppendingBeats}
+                                >
+                                  Batal
+                                </button>
+                                <button
+                                  type="button"
+                                  className="scenario-modal__btn director-btn-magic director-btn-xs"
+                                  onClick={handleAppendBeats}
+                                  disabled={isAppendingBeats}
+                                >
+                                  {isAppendingBeats ? (
+                                    <>
+                                      <span className="director-spinner" />
+                                      <span>Menyusun lanjutan...</span>
+                                    </>
+                                  ) : (
+                                    <span>✨ Tambah Tahap Lanjutan</span>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="director-beats-footer-bar">
+                            <button
+                              type="button"
+                              className="scenario-modal__btn director-btn-append director-btn-xs"
+                              onClick={() => setShowAppendPanel(true)}
+                              disabled={isGeneratingBeats || isAppendingBeats}
+                            >
+                              ＋✨ Lanjutkan Arc (Tambah Tahap {director.beats.length + 1}+)
+                            </button>
+                            <button
+                              type="button"
+                              className="scenario-modal__btn scenario-modal__btn--ghost director-btn-xs"
+                              onClick={handleAddBeat}
+                            >
+                              ＋ Tambah Manual
+                            </button>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
