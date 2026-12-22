@@ -14,8 +14,10 @@ import {
   VALID_STANCES,
   parseDirectorScript,
   hasActiveDirectorScript,
+  getActiveBeatGateState,
   buildDirectorSystemPrompt,
   advanceDirectorScript,
+  processDirectorTurn,
 } from './roleplay_engine.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1309,6 +1311,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     }
 
     // Inject Story Director script if active
+    const directorGate = directorActive ? getActiveBeatGateState(directorScript) : null;
     if (directorActive) {
       finalSystemPrompt += buildDirectorSystemPrompt(directorScript);
     }
@@ -1316,9 +1319,13 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
     // Inject Context-Aware Event Director
     if (isEventTrigger) {
       finalSystemPrompt += directorActive
-        ? `\n\n[SISTEM EVENT DIRECTOR — EKSEKUSI ADEGAN SUTRADARA]:\n` +
-          `User sedang membiarkanmu memainkan adegan secara mandiri seperti aktor di panggung tanpa campur tangan User! ` +
-          `Kamu bebas menggambarkan apa yang karaktermu lakukan, rasakan, lihat, atau putuskan sekarang (termasuk saat sedang sendirian di ruangan terpisah) agar cerita mengalir hidup menuju TAHAP AKTIF pada Naskah Sutradara — tetap 100% in-character tanpa menyebut adanya skenario dan tanpa mengendalikan tindakan User.`
+        ? (directorGate?.isLocked
+          ? `\n\n[SISTEM EVENT DIRECTOR — ADEGAN SOLO FASE EKSPLORASI]:\n` +
+            `User sedang membiarkanmu memainkan adegan secara mandiri seperti aktor di panggung tanpa campur tangan User! ` +
+            `Perkaya dan perpanjang suasana pada TAHAP SAAT INI secara kreatif (gambarkan apa yang karaktermu lakukan, rasakan, perhatikan di sekitar, atau inisiatif kecil spontan) TANPA buru-buru menyelesaikan tahap ini atau melompat ke babak berikutnya — tetap 100% in-character tanpa mengendalikan tindakan User.`
+          : `\n\n[SISTEM EVENT DIRECTOR — EKSEKUSI ADEGAN SUTRADARA]:\n` +
+            `User sedang membiarkanmu memainkan adegan secara mandiri seperti aktor di panggung tanpa campur tangan User! ` +
+            `Kamu bebas menggambarkan apa yang karaktermu lakukan, rasakan, lihat, atau putuskan sekarang (termasuk saat sedang sendirian di ruangan terpisah) agar cerita mengalir hidup menuju TAHAP AKTIF pada Naskah Sutradara — tetap 100% in-character tanpa menyebut adanya skenario dan tanpa mengendalikan tindakan User.`)
         : `\n\n[SISTEM EVENT DIRECTOR - INISIATIF NARASI SPONTAN]:\n` +
           `Alur cerita saat ini membutuhkan aksi proaktif dan inisiatif mandiri dari karaktermu! JANGAN PASIF ATAU HANYA MENUNGGU DIALOG USER.\n` +
           `Sebagai individu hidup dengan kehendak sendiri, karaktermu WAJIB mengambil inisiatif nyata yang relevan dengan momen saat ini:\n` +
@@ -1508,12 +1515,17 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
 
       if (!responseIsRefusal) {
         let updatedDirectorScript = directorScript;
+        let directorChanged = false;
         let directorEventLabel = '';
-        if (directorActive && directorSignal) {
-          const advanceRes = advanceDirectorScript(directorScript, directorSignal);
-          if (advanceRes.changed) {
-            updatedDirectorScript = advanceRes.updatedScript;
-            directorEventLabel = advanceRes.eventLabel;
+        if (directorActive) {
+          const turnRes = processDirectorTurn(directorScript, directorSignal);
+          if (turnRes.changed) {
+            updatedDirectorScript = turnRes.updatedScript;
+            directorChanged = true;
+            directorEventLabel = turnRes.eventLabel;
+          }
+          if (turnRes.blockedEarlyAdvance) {
+            console.log(`[Story Director] Blocked premature ${directorSignal} during locked Exploration phase (turn ${directorGate?.currentTurnNumber}/${directorGate?.isManualOnly ? 'manual' : directorGate?.minTurns}).`);
           }
         }
 
@@ -1524,7 +1536,7 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
             currentMood: newMood,
             currentStance: newStance,
           };
-          if (directorEventLabel) {
+          if (directorChanged) {
             updateData.directorScript = JSON.stringify(updatedDirectorScript);
           }
           await prisma.conversation.update({
@@ -1535,14 +1547,15 @@ app.post('/api/chat/:conversationId/stream', async (req, res) => {
           console.error("Failed to update conversation affinity/mood/stance in DB:", err);
         }
 
-        // Send metadata SSE event so UI updates instantly
+        // Send metadata SSE event so UI updates instantly (including live turn progress)
         res.write(`data: ${JSON.stringify({
           type: 'metadata',
           affinity: updatedAffinity,
           mood: newMood,
           stance: newStance,
           affinityChange,
-          ...(directorEventLabel ? { directorScript: updatedDirectorScript, directorEventLabel } : {})
+          ...(directorChanged ? { directorScript: updatedDirectorScript } : {}),
+          ...(directorEventLabel ? { directorEventLabel } : {})
         })}\n\n`);
 
         // Save the cleaned final AI response to DB

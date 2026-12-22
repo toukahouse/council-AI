@@ -308,13 +308,37 @@ export default function Chat({ onNavigate, conversationData }) {
     if (!directorScript.enabled || !hasContent) {
       return { isActive: false, label: '', tooltip: '' };
     }
+
+    const defaultByPacing = { slow: 6, natural: 3, fast: 1 };
+    const customMin = directorScript.minTurnsPerBeat;
+    const minTurns =
+      customMin === 0
+        ? 0
+        : (Number.isInteger(customMin) && customMin > 0
+            ? customMin
+            : (defaultByPacing[directorScript.pacing] ?? 3));
+
     if (beats.length > 0 && activeIdx !== -1) {
       const b = beats[activeIdx];
-      const titleShort = b.title ? (b.title.length > 18 ? `${b.title.slice(0, 18)}…` : b.title) : `Tahap ${activeIdx + 1}`;
+      const turnsSpent = Math.max(0, parseInt(b.turnsSpent, 10) || 0);
+      const isLocked = minTurns === 0 || (turnsSpent + 1 < minTurns);
+      const titleShort = b.title ? (b.title.length > 16 ? `${b.title.slice(0, 16)}…` : b.title) : `Tahap ${activeIdx + 1}`;
+      const turnSuffix =
+        minTurns === 0
+          ? ` • 🔒${turnsSpent}g`
+          : minTurns > 1
+            ? ` • ${isLocked ? '🔒' : '🔓'}${turnsSpent}/${minTurns}`
+            : '';
+      const phaseDesc =
+        minTurns === 0
+          ? `Mode Manual (${turnsSpent} giliran)`
+          : minTurns > 1
+            ? (isLocked ? `Fase Eksplorasi Fog-of-War (${turnsSpent}/${minTurns} giliran)` : `Transisi Terbuka (${turnsSpent}/${minTurns}+ giliran)`)
+            : 'Mode Cepat';
       return {
         isActive: true,
-        label: `${activeIdx + 1}/${beats.length} • ${titleShort}`,
-        tooltip: `Naskah Sutradara Aktif — Tahap ${activeIdx + 1}/${beats.length}: ${b.title || ''} ${b.description || ''}`.trim(),
+        label: `${activeIdx + 1}/${beats.length} • ${titleShort}${turnSuffix}`,
+        tooltip: `Naskah Sutradara Aktif — Tahap ${activeIdx + 1}/${beats.length} [${phaseDesc}]: ${b.title || ''} ${b.description || ''}`.trim(),
       };
     }
     const shortTitle = directorScript.title

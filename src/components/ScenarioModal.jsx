@@ -1,20 +1,28 @@
 import { useState, useEffect } from 'react';
 import './ScenarioModal.css';
 
+const DEFAULT_MIN_TURNS = {
+  slow: 6,
+  natural: 3,
+  fast: 1,
+};
+
 const EMPTY_DIRECTOR_SCRIPT = {
   enabled: false,
   title: '',
   premise: '',
   pacing: 'natural',
+  minTurnsPerBeat: null,
   notes: '',
   beats: [],
+  premiseTurnsSpent: 0,
   completed: false,
 };
 
 const PACING_OPTIONS = [
-  { id: 'slow', icon: '🐢', label: 'Slow-Burn', desc: 'Emosi & drama dibangun pelan beberapa giliran' },
-  { id: 'natural', icon: '🎭', label: 'Natural', desc: 'Maju otomatis saat momen emosionalnya pas' },
-  { id: 'fast', icon: '⚡', label: 'Cepat', desc: 'AI lebih proaktif menggerakkan alur ke target' },
+  { id: 'slow', icon: '🐢', label: 'Slow-Burn', desc: 'Sabar, kreatif & Fog-of-War (min. 6 giliran/tahap)' },
+  { id: 'natural', icon: '🎭', label: 'Natural', desc: 'Mengalir organik & seimbang (min. 3 giliran/tahap)' },
+  { id: 'fast', icon: '⚡', label: 'Cepat', desc: 'Proaktif langsung gerakkan alur (min. 1 giliran/tahap)' },
 ];
 
 const createBeat = (overrides = {}) => ({
@@ -22,6 +30,7 @@ const createBeat = (overrides = {}) => ({
   title: overrides.title ?? '',
   description: overrides.description ?? '',
   status: overrides.status ?? 'pending',
+  turnsSpent: overrides.turnsSpent ?? 0,
 });
 
 export default function ScenarioModal({
@@ -163,6 +172,7 @@ export default function ScenarioModal({
       beats: prev.beats.map((b, idx) => ({
         ...b,
         status: idx < beatIndex ? 'done' : idx === beatIndex ? 'active' : 'pending',
+        ...(idx >= beatIndex ? { turnsSpent: 0 } : {}),
       })),
     }));
   };
@@ -180,14 +190,15 @@ export default function ScenarioModal({
           beats: prev.beats.map((b, idx) => ({
             ...b,
             status: idx < beatIndex ? 'done' : idx === beatIndex ? 'active' : 'pending',
+            ...(idx >= beatIndex ? { turnsSpent: 0 } : {}),
           })),
         };
       }
       // Mark this beat done and promote next beat to active
       const updated = prev.beats.map((b, idx) => {
         if (idx <= beatIndex) return { ...b, status: 'done' };
-        if (idx === beatIndex + 1) return { ...b, status: 'active' };
-        return { ...b, status: 'pending' };
+        if (idx === beatIndex + 1) return { ...b, status: 'active', turnsSpent: 0 };
+        return { ...b, status: 'pending', turnsSpent: 0 };
       });
       const allDone = updated.every((b) => b.status === 'done');
       return {
@@ -228,9 +239,11 @@ export default function ScenarioModal({
       ...prev,
       enabled: true,
       completed: false,
+      premiseTurnsSpent: 0,
       beats: prev.beats.map((b, idx) => ({
         ...b,
         status: idx === 0 ? 'active' : 'pending',
+        turnsSpent: 0,
       })),
     }));
     showToast('Progress tahapan di-reset ke Tahap 1 & Mode Sutradara diaktifkan.', 'success');
@@ -507,6 +520,12 @@ export default function ScenarioModal({
 
   const activeBeatIdx = director.beats.findIndex((b) => b.status === 'active');
   const doneCount = director.beats.filter((b) => b.status === 'done').length;
+  const effectiveMinTurns =
+    director.minTurnsPerBeat === 0
+      ? 0
+      : (Number.isInteger(director.minTurnsPerBeat) && director.minTurnsPerBeat > 0
+          ? director.minTurnsPerBeat
+          : (DEFAULT_MIN_TURNS[director.pacing] ?? 3));
 
   return (
     <>
@@ -646,6 +665,38 @@ export default function ScenarioModal({
                           <span className="director-pacing-card__desc">{opt.desc}</span>
                         </button>
                       ))}
+                    </div>
+
+                    {/* Fog-of-War & Min-Turns Lock Control */}
+                    <div className="director-lock-bar">
+                      <div className="director-lock-bar__info">
+                        <span className="director-lock-bar__title">🔒 Kunci Durasi per Tahap (Anti-Buru-Buru & Fog-of-War)</span>
+                        <span className="director-lock-bar__desc">
+                          {effectiveMinTurns === 0
+                            ? 'Mode Manual: AI tidak akan pindah tahap otomatis — hanya berpindah saat kamu klik ✓ Selesai / Fokus.'
+                            : effectiveMinTurns === 1
+                              ? 'Bebas: AI boleh langsung pindah tahap begitu merasa adegan tuntas.'
+                              : `Terkunci di ${effectiveMinTurns - 1} giliran pertama: spoiler tahap berikutnya & tag selesai disembunyikan agar AI kreatif memperpanjang cerita. Baru terbuka mulai giliran ke-${effectiveMinTurns}.`}
+                        </span>
+                      </div>
+                      <select
+                        className="director-beat-count-select director-lock-select"
+                        value={director.minTurnsPerBeat === null || director.minTurnsPerBeat === undefined ? '' : String(director.minTurnsPerBeat)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          updateDirectorField('minTurnsPerBeat', raw === '' ? null : Number(raw));
+                        }}
+                        title="Atur minimal jumlah giliran AI sebelum gerbang pindah tahap terbuka"
+                      >
+                        <option value="">Default Pacing ({DEFAULT_MIN_TURNS[director.pacing] ?? 3} giliran)</option>
+                        <option value="1">1 giliran (Bebas)</option>
+                        <option value="3">Min. 3 giliran</option>
+                        <option value="5">Min. 5 giliran</option>
+                        <option value="6">Min. 6 giliran (Slow-Burn)</option>
+                        <option value="8">Min. 8 giliran (Lama)</option>
+                        <option value="10">Min. 10 giliran (Ekstra Lama)</option>
+                        <option value="0">Manual Saja (Jangan Auto-Switch)</option>
+                      </select>
                     </div>
                   </div>
 
@@ -801,6 +852,8 @@ export default function ScenarioModal({
                           {director.beats.map((beat, idx) => {
                             const isDone = beat.status === 'done';
                             const isActive = beat.status === 'active';
+                            const beatTurns = Math.max(0, parseInt(beat.turnsSpent, 10) || 0);
+                            const isLockedGate = effectiveMinTurns === 0 || (beatTurns + 1 < effectiveMinTurns);
                             return (
                               <div
                                 key={beat.id}
@@ -816,6 +869,24 @@ export default function ScenarioModal({
                                     >
                                       {isDone ? '✓ Selesai' : isActive ? (director.enabled ? '🎬 Aktif' : '⏸️ Siap (Off)') : `⏳ Tahap ${idx + 1}`}
                                     </button>
+                                    {isActive && director.enabled && effectiveMinTurns !== 1 && (
+                                      <span
+                                        className={`beat-turn-badge ${isLockedGate ? 'beat-turn-badge--locked' : 'beat-turn-badge--open'}`}
+                                        title={
+                                          effectiveMinTurns === 0
+                                            ? 'Mode Manual: tidak akan auto-switch sampai kamu klik Selesai / Fokus'
+                                            : isLockedGate
+                                              ? `Fase Eksplorasi (Fog-of-War aktif): sudah ${beatTurns} giliran, gerbang pindah tahap terbuka di giliran ke-${effectiveMinTurns}`
+                                              : `Gerbang transisi terbuka (${beatTurns} giliran selesai): AI boleh pindah tahap jika adegan sudah matang`
+                                        }
+                                      >
+                                        {effectiveMinTurns === 0
+                                          ? `🔒 Manual · ${beatTurns}g`
+                                          : isLockedGate
+                                            ? `🔒 ${beatTurns}/${effectiveMinTurns}g`
+                                            : `🔓 ${beatTurns}/${effectiveMinTurns}+`}
+                                      </span>
+                                    )}
                                     <input
                                       type="text"
                                       className="beat-card__title-input"
